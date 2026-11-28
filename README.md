@@ -26,17 +26,22 @@
 
 ## PCB 实拍效果预览（嘉立创 EDA 专业版 V4）
 
-### 1. PCB 顶层（正面 / Top Layer）
+### 1. 3D 渲染效果图（3D Preview）
+> 蓝色阻焊 + 沉金露铜测试点（`3V3 / SCL / SDA / RST / INT / GND`），单面顶层全贴片留足手焊间隔，`L1` 屏蔽功率电感与 `U1`/`U2` 异型 FPC 座子布局紧凑直观，3 组 MIPI 差分对 45° 等长蛇形线与成对过孔清晰可见。
+
+![PCB 3D 渲染图](./images/pcb_3d.png)
+
+### 2. PCB 顶层（正面 / Top Layer）
 > 单面顶层全贴片，MIPI 3 组差分对 45° 倒角蛇形等长（`0.0 mil` 误差）、严格成对过孔，`LCM_RST` 经 `U2` 内部右侧绕至右下，原走廊补齐 GND 屏蔽地孔墙，右上角 `TP1~TP6` 顶层圆形露铜测试点带清晰丝印。
 
 ![PCB 顶层正面图](./images/pcb_top.png)
 
-### 2. PCB 底层（背面 / Bottom Layer）
+### 3. PCB 底层（背面 / Bottom Layer）
 > 底层完整 GND 铺铜参考平面，MIPI 差分对从 `U1` 双排交错引脚对称下底层并排走线至成对回孔，`VLED_A / LED_K` 平行无交叉，`LCM_RST` 沿底边独立回连 `U1.5`。
 
 ![PCB 底层背面图](./images/pcb_bottom.png)
 
-### 3. PCB 双层总览（Top + Bottom）
+### 4. PCB 双层总览（Top + Bottom）
 > 顶/底层综合视角，全板 `0` 飞线、`0` DRC 错误、`0` 警告。
 
 ![PCB 双层总览图](./images/pcb_all.png)
@@ -60,6 +65,7 @@
 ├── SKILL.md                  # Antigravity 自动发现与加载的核心规范指令
 ├── README.md                 # 项目说明、硬件规格与效果展示
 └── images/
+    ├── pcb_3d.png            # PCB 3D 渲染效果图
     ├── pcb_top.png           # PCB 顶层（正面）渲染图
     ├── pcb_bottom.png        # PCB 底层（背面）渲染图
     └── pcb_all.png           # PCB 双层总览图

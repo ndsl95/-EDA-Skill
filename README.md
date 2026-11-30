@@ -63,13 +63,53 @@
 ```text
 .
 ├── SKILL.md                  # Antigravity 自动发现与加载的核心规范指令
-├── README.md                 # 项目说明、硬件规格与效果展示
+├── README.md                 # 项目说明、硬件规格、阻抗工具与效果展示
+├── scripts/
+│   └── calc_impedance.py     # 零依赖嘉立创叠层阻抗求解器 & EasyEDA V4 规则生成器
 └── images/
     ├── pcb_3d.png            # PCB 3D 渲染效果图
     ├── pcb_top.png           # PCB 顶层（正面）渲染图
     ├── pcb_bottom.png        # PCB 底层（背面）渲染图
     └── pcb_all.png           # PCB 双层总览图
 ```
+
+---
+
+## 新增：阻抗自动计算与 EasyEDA V4 规则下发
+
+本 Skill 内置零第三方依赖的 [scripts/calc_impedance.py](./scripts/calc_impedance.py)（纯 Python 3 标准库），支持在布线前按**嘉立创标准层压**或从嘉立创 EDA V4 读取的真实层叠 JSON 自动反算 `W / S / G`，并一键生成写入嘉立创 EDA 差分对与 DRC 规则的 Bridge JS 脚本。
+
+### 支持的嘉立创标准层压预设
+| 预设名 | 层压结构 | 默认模型 | 典型 `100 Ω` MIPI 差分推荐 (`W / S`) |
+| --- | --- | :---: | --- |
+| `jlc-2l-1.6` | 2 层 `1.6 mm` FR4（1 oz） | CPWG 共面波导 (`G=6 mil`) | `8.1 / 6.0 mil`（`99.98 Ω`） |
+| `jlc-2l-1.0` | 2 层 `1.0 mm` FR4（1 oz） | CPWG 共面波导 (`G=8 mil`) | `8.3 / 6.0 mil`（`100.09 Ω`） |
+| `jlc-2l-0.8` | 2 层 `0.8 mm` FR4（1 oz） | CPWG 共面波导 (`G=8 mil`) | `8.2 / 6.0 mil`（`99.93 Ω`） |
+| `jlc-4l-7628` | 4 层 `1.6 mm` `JLC04161H-7628`（L1-L2 `0.2104 mm`） | 微带线（Microstrip） | `7.1 / 5.0 mil` 或 `8.0 / 6.0 mil` |
+| `jlc-4l-3313` | 4 层 `1.6 mm` `JLC04161H-3313`（L1-L2 `0.0994 mm`） | 微带线（Microstrip） | `4.6 / 5.0 mil` 或 `5.0 / 6.0 mil` |
+| `jlc-4l-2313` | 4 层 `1.6 mm` `JLC04161H-2313`（L1-L2 `0.10 mm`） | 微带线（Microstrip） | `4.6 / 5.0 mil` |
+| `jlc-6l-3313` | 6 层 `1.6 mm` `JLC06161H-3313`（L1-L2 `0.0994 mm`） | 微带线（Microstrip） | `4.6 / 5.0 mil` |
+
+### 常用命令示例
+```bash
+# 1. 反算 4 层 3313 叠层 100Ω MIPI 差分线宽/线距，并生成 EasyEDA V4 规则下发脚本
+python scripts/calc_impedance.py --stackup jlc-4l-3313 --target 100 --emit-easyeda-js
+
+# 2. 反算 2 层 1.6mm 共面波导 (G=6 mil) 100Ω MIPI 线宽/线距
+python scripts/calc_impedance.py --stackup jlc-2l-1.6 --target 100 --g-mil 6 --emit-easyeda-js
+
+# 3. 已知线宽线距，正向核算当前阻抗 (如 2 层 1.6mm W=8/S=8/G=10 mil)
+python scripts/calc_impedance.py --stackup jlc-2l-1.6 --w-mil 8 --s-mil 8 --g-mil 10
+
+# 4. 计算 90Ω USB 差分 或 50Ω 单端射频/时钟线
+python scripts/calc_impedance.py --stackup jlc-4l-7628 --target 90
+python scripts/calc_impedance.py --stackup jlc-4l-3313 --kind single --target 50
+
+# 5. 直接读取 eda.pcb_Layer.getCurrentPhysicalStackingConfiguration() 导出的叠层 JSON
+python scripts/calc_impedance.py --stackup-json stackup.json --target 100 --emit-easyeda-js
+```
+
+> 生成的 JS 脚本会通过嘉立创 EDA V4 API 自动调用 `eda.pcb_Drc.createDifferentialPair()` 注册差分对，并将算好的线宽（`strokeWidthTables`）、对内间距（`diffPairSpacingTables`）和对内等长容差（`differentailPairLenTolerMax`）直接写入当前 DRC 规则配置。
 
 ---
 

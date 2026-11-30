@@ -46,17 +46,32 @@ Before creating or editing a schematic or PCB:
 4. **Compact Outline with Fab Edge Clearance**:
    - Keep board size compact without large wasted areas, while preserving full fab edge clearance (JLCPCB default: `>= 0.30 mm / 11.8 mil` from board outline to pads, vias, and tracks).
 
-## 4. High-Speed MIPI Differential Routing Rules
+## 4. Impedance Calculation & High-Speed MIPI Differential Routing Rules
 
-1. **Mandatory Paired Vias (严格成对过孔)**:
+1. **Pre-Routing Impedance Calculation & Auto Rule Configuration (先算阻抗再定线宽线距)**:
+   - **Never guess** differential trace width/spacing blindly before checking stackup. Always run [scripts/calc_impedance.py](./scripts/calc_impedance.py) first:
+     1. Read the board's live physical stackup via `await eda.pcb_Layer.getCurrentPhysicalStackingConfiguration()` (or pick the matching JLCPCB stackup preset: `jlc-2l-1.6`, `jlc-2l-1.0`, `jlc-2l-0.8`, `jlc-4l-7628`, `jlc-4l-3313`, `jlc-4l-2313`, `jlc-6l-3313`).
+     2. Solve exact trace width `W`, intra-pair spacing `S`, and coplanar ground gap `G` for the target impedance (`100 Ω` MIPI, `90 Ω` USB, `50 Ω` single-ended):
+        ```bash
+        python scripts/calc_impedance.py --stackup jlc-4l-3313 --target 100 --emit-easyeda-js
+        # Or for 2-layer 1.6mm CPWG:
+        python scripts/calc_impedance.py --stackup jlc-2l-1.6 --target 100 --g-mil 6 --emit-easyeda-js
+        # Or from dumped EasyEDA stackup JSON:
+        python scripts/calc_impedance.py --stackup-json stackup.json --target 100 --emit-easyeda-js
+        ```
+     3. Execute the emitted EasyEDA Pro V4 Bridge JS to:
+        - Register every differential pair via `eda.pcb_Drc.createDifferentialPair(name, netP, netN)`.
+        - Write the solved `W`, `S`, and intra-pair skew limit (`<= 5 mil / 0.127 mm`) directly into `cfg.Physics['Differential Pair'].differentialPair.form` (`strokeWidthTables`, `diffPairSpacingTables`, `differentailPairLenTolerMax` — keep EasyEDA's exact key spelling) via `eda.pcb_Drc.overwriteCurrentRuleConfiguration(cfg)`.
+     4. Route all differential pairs using the solved `W / S` (and keep Top GND pour clearance matched to `G` in 2-layer CPWG mode).
+   - **2-Layer vs. 4-Layer Rule of Thumb**: On 2-layer `1.6 mm` boards, rely on CPWG (tight top-layer GND clearance `G ≈ 6~10 mil`) for short low/mid-rate 2-Lane MIPI (`<= 300 Mbps`); for high-speed or 4-Lane MIPI (`> 500 Mbps`), proactively recommend a JLCPCB 4-layer stackup (`JLC04161H-3313` or `7628`).
+2. **Mandatory Paired Vias (严格成对过孔)**:
    - Within every MIPI differential pair (`MIPI_CLK`, `MIPI_D0`, `MIPI_D1`, etc.), **P and N MUST have the exact same number of vias** (e.g., 2 vias on P and 2 vias on N).
    - Transition layers symmetrically/side-by-side wherever possible so via parasitic L/C and Z-axis stub/barrel delay match identically.
    - **Never** route one side of a differential pair with vias while leaving its partner purely on one layer (`2 vs 0` is forbidden).
-2. **Impedance, Corner Style & Intra-Pair Length Matching**:
-   - Route MIPI pairs at target `100 Ω` differential geometry for the stackup (e.g., `8 mil` trace width / `8 mil` intra-pair spacing on 2-layer `1.6 mm` FR4 when space allows).
+3. **Corner Style & Intra-Pair Length Matching**:
    - **No 90° corners, no overlapping/crossing traces, and no 90° rectangular meander loops.**
    - Use **45° chamfered corners** and **45° beveled serpentine tuning** to match intra-pair lengths tightly (target `0.0 mil` skew; always within `<= 5 mil`).
-3. **Keep Low-Speed Signals Out of the MIPI Corridor + Add GND Via Fence**:
+4. **Keep Low-Speed Signals Out of the MIPI Corridor + Add GND Via Fence**:
    - Low-speed DC/control signals (such as `LCM_RST`, backlight `VLED_A`/`LED_K`, or `TP_*`) must **not** parallel MIPI pairs closely or cut through the MIPI via-transition corridor if an alternate path exists.
    - Route low-speed signals around the board perimeter or cleanly through unused connector interior space (e.g., routing `LCM_RST` from an FPC pin into the connector interior, down the edge, then via to Bottom along the board edge).
    - Populate the cleared space flanking MIPI pairs and near MIPI layer-transition vias with **GND stitching/shielding vias** (`12/24 mil` default) for a continuous low-inductance return path.

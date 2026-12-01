@@ -47,9 +47,10 @@ Before creating or editing a schematic or PCB:
    - If a compact outline forces `L1` near MIPI traces, proactively flag it to the user to confirm either expanding the board outline or using a **shielded inductor (屏蔽电感)**.
 4. **Compact Outline with Fab Edge Clearance**:
    - Keep board size compact without large wasted areas, while preserving full fab edge clearance (JLCPCB default: `>= 0.30 mm / 11.8 mil` from board outline to pads, vias, and tracks).
-5. **Silkscreen Keepout & Unified Orientation (丝印规范)**:
+5. **Silkscreen Keepout, Pin-1/Last-Pin Marking & Unified Orientation (丝印规范)**:
    - **Never place silkscreen text/designators over any pad or component body** (must stay cleanly outside solder pads, vias, and component outlines).
    - **Unified reading direction**: All silkscreen text on the same board side MUST face **one consistent direction** (e.g., all `0°` horizontal). **Never** mix opposite/perpendicular rotations (e.g., one designator at `90°` and another at `270°` is strictly forbidden).
+   - **Connector Pin-1 & Last-Pin Marking**: Clearly label **Pin 1** (`1`) and the **last pin** (e.g., `30`, `31`, `N`) on the silkscreen next to every plug-in/FPC connector (keeping labels outside pads and aligned with the unified silkscreen direction) for quick orientation and soldering/debugging verification.
 
 ## 4. Impedance Calculation & High-Speed MIPI Differential Routing Rules
 

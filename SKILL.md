@@ -42,8 +42,9 @@ Before creating or editing a schematic or PCB:
    - Default to single-side (Top layer) SMD assembly with adequate pad-to-pad clearance for hand soldering.
    - Place decoupling capacitors tightly next to the corresponding IC/FPC power pins.
    - For debug/touch headers (`3V3 / SCL / SDA / RST / INT / GND`), prefer **Top-layer circular exposed-copper SMD test pads** (`~1.27 mm / 50 mil` diameter, `>= 85 mil` pitch) with crisp Top-layer silkscreen labels instead of bulky pin headers.
-3. **Noise Isolation (Boost Converter vs. High-Speed MIPI)**:
-   - Keep switching boost inductors (`L1`), diodes (`D1`), and `SW` nodes as far away from MIPI differential pairs as board area allows, and keep the `SW` loop short and wide (`>= 16~18 mil`).
+3. **Noise Isolation (Boost Converter, Power Traces vs. High-Speed MIPI)**:
+   - Keep switching boost inductors (`L1`), diodes (`D1`), `SW` nodes, and power/backlight lines (`VCC_3V3`, `VLED_A`, `LED_K`) physically separated from MIPI differential pairs; keep the `SW` loop short and wide (`>= 16~18 mil`).
+   - Enforce **`>= 20~30 mil` (`0.5~0.75 mm`, or `>= 3W`)** clearance between MIPI traces and power/switching traces on the same layer, **never** route high-frequency switching nodes (`SW`) parallel to or directly under MIPI pairs, and place a **GND pour + stitching via fence** between the boost/power zone and MIPI corridor.
    - If a compact outline forces `L1` near MIPI traces, proactively flag it to the user to confirm either expanding the board outline or using a **shielded inductor (屏蔽电感)**.
 4. **Compact Outline with Fab Edge Clearance**:
    - Keep board size compact without large wasted areas, while preserving full fab edge clearance (JLCPCB default: `>= 0.30 mm / 11.8 mil` from board outline to pads, vias, and tracks).

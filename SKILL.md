@@ -2,9 +2,11 @@
 name: mipi-adapter-pcb-design
 description: >-
   Enforces schematic, mechanical, PCB placement, high-speed MIPI differential routing,
-  and EasyEDA Pro V4 (嘉立创EDA专业版 V4) verification standards for display/MIPI adapter boards.
-  Use this skill whenever designing, reviewing, or modifying a MIPI/LCD/FPC adapter board
-  schematic or PCB, or automating EasyEDA Pro V4 layout, routing, copper pours, and DRC checks.
+  impedance calculation, and EasyEDA Pro V4 (嘉立创EDA专业版 V4) verification standards for
+  display/MIPI adapter boards.
+  Trigger on: "mipi转接板", "MIPI转接板", "屏幕转接板", "FPC转接板", "MIPI adapter",
+  or whenever designing, reviewing, or modifying a MIPI/LCD/FPC adapter board schematic or PCB,
+  or automating EasyEDA Pro V4 layout, routing, copper pours, and DRC checks.
 ---
 
 # MIPI Adapter Board Design & EasyEDA Pro V4 Standards

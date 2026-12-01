@@ -45,7 +45,7 @@ Before creating or editing a schematic or PCB:
 3. **Noise Isolation (Boost Converter, Power Traces vs. High-Speed MIPI)**:
    - Keep switching boost inductors (`L1`), diodes (`D1`), `SW` nodes, and power/backlight lines (`VCC_3V3`, `VLED_A`, `LED_K`) physically separated from MIPI differential pairs; keep the `SW` loop short and wide (`>= 16~18 mil`).
    - Enforce **`>= 20~30 mil` (`0.5~0.75 mm`, or `>= 3W`)** clearance between MIPI traces and power/switching traces on the same layer, **never** route high-frequency switching nodes (`SW`) parallel to or directly under MIPI pairs, and place a **GND pour + stitching via fence** between the boost/power zone and MIPI corridor.
-   - If a compact outline forces `L1` near MIPI traces, proactively flag it to the user to confirm either expanding the board outline or using a **shielded inductor (屏蔽电感)**.
+   - If a compact outline forces `L1` or power components near MIPI traces, **relocate non-locked power-rail components** (e.g., `U3`, `L1`, `D1`, `C1~C5`, `R1~R4`, without moving user-locked `U1`/`U2` or board outline) to achieve clean separation. If layout trade-offs are still unclear or space is insufficient, **stop and ask the user for the next step** (e.g., whether to expand the board outline, move a specific part, or accept a shielded inductor).
 4. **Compact Outline with Fab Edge Clearance**:
    - Keep board size compact without large wasted areas, while preserving full fab edge clearance (JLCPCB default: `>= 0.30 mm / 11.8 mil` from board outline to pads, vias, and tracks).
 5. **Silkscreen Keepout, Pin-1/Last-Pin Marking & Unified Orientation (丝印规范)**:

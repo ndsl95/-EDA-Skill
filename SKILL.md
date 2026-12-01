@@ -47,6 +47,9 @@ Before creating or editing a schematic or PCB:
    - If a compact outline forces `L1` near MIPI traces, proactively flag it to the user to confirm either expanding the board outline or using a **shielded inductor (屏蔽电感)**.
 4. **Compact Outline with Fab Edge Clearance**:
    - Keep board size compact without large wasted areas, while preserving full fab edge clearance (JLCPCB default: `>= 0.30 mm / 11.8 mil` from board outline to pads, vias, and tracks).
+5. **Silkscreen Keepout & Unified Orientation (丝印规范)**:
+   - **Never place silkscreen text/designators over any pad or component body** (must stay cleanly outside solder pads, vias, and component outlines).
+   - **Unified reading direction**: All silkscreen text on the same board side MUST face **one consistent direction** (e.g., all `0°` horizontal). **Never** mix opposite/perpendicular rotations (e.g., one designator at `90°` and another at `270°` is strictly forbidden).
 
 ## 4. Impedance Calculation & High-Speed MIPI Differential Routing Rules
 
@@ -70,9 +73,9 @@ Before creating or editing a schematic or PCB:
    - Within every MIPI differential pair (`MIPI_CLK`, `MIPI_D0`, `MIPI_D1`, etc.), **P and N MUST have the exact same number of vias** (e.g., 2 vias on P and 2 vias on N).
    - Transition layers symmetrically/side-by-side wherever possible so via parasitic L/C and Z-axis stub/barrel delay match identically.
    - **Never** route one side of a differential pair with vias while leaving its partner purely on one layer (`2 vs 0` is forbidden).
-3. **Corner Style & Intra-Pair Length Matching**:
-   - **No 90° corners, no overlapping/crossing traces, and no 90° rectangular meander loops.**
-   - Use **45° chamfered corners** and **45° beveled serpentine tuning** to match intra-pair lengths tightly (target `0.0 mil` skew; always within `<= 5 mil`).
+3. **Board-Wide 45° Routing & Intra-Pair Length Matching (全板导线禁止 90° 直角)**:
+   - **ALL PCB traces on the entire board** (including power, backlight, low-speed control, touch, and MIPI differential pairs) **MUST NOT have 90° right-angle corners**, overlapping/crossing traces, or 90° rectangular meander loops.
+   - Route every trace with **45° chamfered corners** (or smooth arcs), and use **45° beveled serpentine tuning** on MIPI differential pairs to match intra-pair lengths tightly (target `0.0 mil` skew; always within `<= 5 mil`).
 4. **Keep Low-Speed Signals Out of the MIPI Corridor + Add GND Via Fence**:
    - Low-speed DC/control signals (such as `LCM_RST`, backlight `VLED_A`/`LED_K`, or `TP_*`) must **not** parallel MIPI pairs closely or cut through the MIPI via-transition corridor if an alternate path exists.
    - Route low-speed signals around the board perimeter or cleanly through unused connector interior space (e.g., routing `LCM_RST` from an FPC pin into the connector interior, down the edge, then via to Bottom along the board edge).

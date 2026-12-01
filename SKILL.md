@@ -82,15 +82,18 @@ Before creating or editing a schematic or PCB:
    - Route low-speed signals around the board perimeter or cleanly through unused connector interior space (e.g., routing `LCM_RST` from an FPC pin into the connector interior, down the edge, then via to Bottom along the board edge).
    - Populate the cleared space flanking MIPI pairs and near MIPI layer-transition vias with **GND stitching/shielding vias** (`12/24 mil` default) for a continuous low-inductance return path.
 
-## 5. Copper Pours, DRC & EasyEDA Pro API Verification
+## 5. Teardrops, Copper Pours, DRC & EasyEDA Pro API Verification
 
-1. **Synchronize Pours with Board Outline**:
+1. **Apply Default Teardrops After Routing (画完后默认添加泪滴)**:
+   - Once all routing (MIPI, power, backlight, control, touch) is finished and before final pour rebuild & DRC, **apply EasyEDA Pro V4's default Teardrop setting** (工具 → 添加泪滴 / *Tools → Teardrop* with default settings) to reinforce pad-to-track and via-to-track junctions (and avoid necking/acid traps).
+   - If automating via EasyEDA Bridge where no direct `addTeardrop` API is exposed, prompt/trigger the user to run **工具 → 泪滴 → 添加全部（默认参数）** before final pour rebuild & DRC, or verify teardrops are present prior to Gerber export.
+2. **Synchronize Pours with Board Outline**:
    - Whenever the board outline changes or routing is updated, update Top (`Layer 1`) and Bottom (`Layer 2`) GND pour outlines to match the exact current board outline and call `rebuildCopperRegion()`.
    - Verify no isolated copper islands and no unconnected GND pads (e.g., FPC mounting tabs or decoupling cap GND pads).
-2. **EasyEDA Pro API Via Connectivity Gotcha**:
+3. **EasyEDA Pro API Via Connectivity Gotcha**:
    - Vias created via `eda.pcb_PrimitiveVia.create(...)` can leave EasyEDA Pro's internal L1↔L2 connectivity graph stale, causing false `0`-length ratlines or unconnected DRC errors.
    - **Always** run a pass of `eda.pcb_PrimitiveVia.modify(id, { net, x, y, holeDiameter, diameter })` over all vias, rebuild pours, and `await eda.pcb_Document.save()` before running DRC.
-3. **Mandatory 0-DRC + Visual Inspection Gate**:
+4. **Mandatory 0-DRC + Visual Inspection Gate**:
    - A PCB task is **not complete** until all of the following pass:
      - `eda.pcb_Document.getRatlines().total === 0`
      - `eda.pcb_Drc.check(false, true, false)` returns `true` and verbose DRC reports **0 errors / 0 warnings**

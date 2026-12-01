@@ -136,7 +136,8 @@ python scripts/calc_impedance.py --stackup-json stackup.json --target 100 --emit
 - **阻抗与规则联动**：通过 `scripts/calc_impedance.py` 按板层叠层解算 `100 Ω` 目标差分阻抗（如 4 层 `3313` 或 2 层 CPWG）并自动下发至 EasyEDA 差分对规则。
 - **低速线让路 + GND 屏蔽地孔围栏**：像 `LCM_RST` 这类低速直流控制信号不占用 MIPI 高速走廊，优先借连接器内部空区或板边绕行；MIPI 两侧及换层区集中布置 **GND 缝合/屏蔽过孔**，确保低感抗连续回流路径。
 
-### 5. 铺铜、0 DRC 与嘉立创 EDA V4 API 专项避坑
+### 5. 泪滴、铺铜、0 DRC 与嘉立创 EDA V4 API 专项避坑
+- **默认添加泪滴**：全部导线布线完成后、最终灌铜与 DRC 校验前，执行一次**默认参数添加泪滴**（嘉立创 EDA 菜单：工具 → 泪滴 → 默认设置添加），加固焊盘/过孔与导线连接处机械与工艺可靠性。
 - **铺铜同步**：每次板框或布线变更后，顶/底层 GND 铺铜外框必须同步对齐最新板框并执行 `rebuildCopperRegion()`，确保无铜皮孤岛与未连通地焊盘。
 - **嘉立创 EDA Pro V4 API 过孔连通性避坑**：通过 `eda.pcb_PrimitiveVia.create()` 创建的过孔可能导致内部 L1↔L2 连通图未即时刷新，从而在 DRC 中误报 0 长度飞线或未连接错误；必须在创建后对所有过孔执行一次 `eda.pcb_PrimitiveVia.modify(...)` 并保存文档，再执行 DRC。
 - **强制交付门槛**：飞线数 `=== 0`、DRC 返回 `0` 错误 / `0` 警告、已保存文档，并通过 `getCurrentRenderedAreaImage()` 截全板渲染图完成目视复核，才算交付完成。

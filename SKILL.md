@@ -51,6 +51,13 @@ Before creating or editing a schematic or PCB:
    - **Never place silkscreen text/designators over any pad or component body** (must stay cleanly outside solder pads, vias, and component outlines).
    - **Unified reading direction**: All silkscreen text on the same board side MUST face **one consistent direction** (e.g., all `0°` horizontal). **Never** mix opposite/perpendicular rotations (e.g., one designator at `90°` and another at `270°` is strictly forbidden).
    - **Connector Pin-1 & Last-Pin Marking**: Clearly label **Pin 1** (`1`) and the **last pin** (e.g., `30`, `31`, `N`) on the silkscreen next to every plug-in/FPC connector (keeping labels outside pads and aligned with the unified silkscreen direction) for quick orientation and soldering/debugging verification.
+   - **Board-Level Display Spec Silkscreen Block (空白处标注屏幕参数)**: After routing is complete, find an open blank area on the silkscreen (non-overlapping with pads/components, aligned with the unified silkscreen direction) and add a concise parameter block listing:
+     - **屏幕尺寸** (Size, e.g., `4.3"`)
+     - **屏幕驱动 IC** (Driver IC, e.g., `ST7102 / TP:ST7123`)
+     - **分辨率** (Resolution, e.g., `480x800`)
+     - **座子 Pin 转换** (Pin mapping, e.g., `31P->30P`)
+     - **是否需要外接信号** (External signal needed, e.g., `ExtSig: No` or `ExtSig: TP_I2C`)
+     - **是否需要外接供电及电压** (External power & voltage, e.g., `ExtPWR: No` or `ExtPWR: 5V`)
 
 ## 4. Impedance Calculation & High-Speed MIPI Differential Routing Rules
 

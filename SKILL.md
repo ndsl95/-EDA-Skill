@@ -1,109 +1,117 @@
 ---
 name: mipi-adapter-pcb-design
 description: >-
-  Enforces schematic, mechanical, PCB placement, high-speed MIPI differential routing,
-  impedance calculation, and EasyEDA Pro V4 (嘉立创EDA专业版 V4) verification standards for
-  display/MIPI adapter boards.
-  Trigger on: "mipi转接板", "MIPI转接板", "屏幕转接板", "FPC转接板", "MIPI adapter",
-  or whenever designing, reviewing, or modifying a MIPI/LCD/FPC adapter board schematic or PCB,
-  or automating EasyEDA Pro V4 layout, routing, copper pours, and DRC checks.
+  Enforces schematic, mechanical, PCB placement, impedance estimation, per-segment reference
+  plane verification, paired-via MIPI D-PHY differential routing, and EasyEDA Pro V4
+  (嘉立创EDA专业版 V4) verification standards for MIPI DSI display adapter boards.
+  Trigger on: "mipi转接板", "MIPI转接板", "MIPI屏幕转接板", "MIPI FPC转接板", "MIPI adapter",
+  "MIPI-DSI", or whenever auditing, designing, or repairing a MIPI D-PHY display adapter
+  schematic or PCB in EasyEDA Pro V4.
 ---
 
 # MIPI Adapter Board Design & EasyEDA Pro V4 Standards
 
-Follow these mandatory rules whenever drawing or modifying a MIPI/display adapter board (schematic or PCB) in EasyEDA Pro V4 (嘉立创EDA专业版 V4) with Antigravity.
+Follow these mandatory rules when working on a **MIPI D-PHY display adapter board** in EasyEDA Pro V4 (嘉立创EDA专业版 V4) with Antigravity.
 
-## 1. Pre-Design Mechanical & Pinout Verification
+## 0. Execution Workflow, Modes & Pre-Flight Checks
 
-Before creating or editing a schematic or PCB:
+### 0.1 Determine Task Mode First (Never Modify Unasked)
+1. **`audit` (Read-Only Review/Check)**: Read, calculate, inspect, run DRC/checks, and report. **NEVER** modify rules, components, traces, vias, teardrops, or save the document.
+2. **`design` (New Creation / Full Layout)**: Create/configure schematic, rules, placement, routing, teardrops, pours, and verify.
+3. **`repair` (Targeted Fix)**: Modify only the requested nets, components, or regions, preserving all unrelated work.
 
-1. **Verify physical mounting orientation from drawings/datasheets**:
-   - Confirm how the display panel mates with the adapter board (e.g., back-to-back 180° fold, side-exit FPC, external cable to host board).
-   - Verify FPC cable contact side (same-side / opposite-side, 同面/异面) and connector contact orientation (top-contact / bottom-contact, 上接/下接) to confirm whether pin order is mirrored.
-2. **Respect user-locked mechanical constraints**:
-   - Once the user manually sets the board outline (`Layer 11`) or locks core connector positions/rotations (e.g., `U1`, `U2`), **never** move, rotate, or resize them by even `0.1 mil` during subsequent placement, routing, or pour updates.
+### 0.2 Tool Capability & API Version Check
+- At entry, verify the active EasyEDA Pro document (`project`, `PCB`, required APIs, and return schemas).
+- Note version-gated APIs: e.g., `eda.pcb_Layer.getCurrentPhysicalStackingConfiguration()` was added in **EDA v4.2+**. If an API is unavailable in the user's V4 build, complete all supported checks and explicitly mark unavailable checks as **`NOT_CHECKED`** (never guess or fabricate pass status).
 
-## 2. Schematic Standards
+### 0.3 Project Record & Mechanical Lock Snapshot
+Before editing or auditing, record and verify these concrete inputs:
+- **Pin-to-pin mapping** across both connectors (`U1` ↔ `U2`), **FPC contact side** (top/bottom contact, 同面/异面), viewing direction, and pin numbering basis.
+- **MIPI lane count & exact net names** from the live netlist (e.g., `CLK`, `D0`, `D1`, plus `D2/D3` if 4-lane) — pass explicit `--pairs` to `calc_impedance.py` instead of relying on defaults.
+- **Per-lane data rate** & endpoint datasheets (host SoC + panel IC) to set sourced skew/impedance budgets.
+- **Power / IO / Touch pull-up voltage domains** and **fab stackup/design rules**.
+- **Before/After Lock Snapshot**: Record board outline geometry (`Layer 11`) and locked connector IDs, `X`, `Y`, `rotation`, and `layer` at the start; re-read and diff them at the end. **Never** move or resize user-locked objects by even `0.1 mil`.
 
-1. **Strict Power vs. Signal Labeling Separation (No Mixing)**:
-   - **Power nets** (`VCC_3V3`, `1V8`, `5V`, `GND`, etc.): MUST use **power symbols only** — **never** use Net Labels.
-   - **Signal nets** (`MIPI_*`, `LCM_RST`, `TP_*`, `VLED_A`, `LED_K`, etc.): MUST use **Net Labels only** — **never** use power symbols.
-   - Never mix symbols and net labels on the same net or connector pin bank.
-2. **Clean Readability & Symbol Orientation**:
-   - Never overlap components, pins, or text labels.
-   - Pull a short wire segment out of pins before attaching `VCC` / `GND` power symbols and orient symbols cleanly so every connection is immediately readable.
+---
 
-## 3. PCB Placement & Mechanical Rules
+## 1. Pre-Design Mechanical & Schematic Rules
+
+1. **Mechanical & Pinout Orientation**:
+   - Confirm display-to-adapter mounting posture (back-to-back 180° fold, side-exit FPC, external cable) from drawings/datasheets so pin order is never mirrored.
+2. **Schematic Drawing Style vs. Electrical Acceptance**:
+   - **Drawing style preference**: Power nets (`VCC_3V3`, `1V8`, `5V`, `GND`) use **power symbols**; signal nets (`MIPI_*`, `LCM_RST`, `TP_*`, `VLED_A`, `LED_K`) use **Net Labels**. Pull a short wire segment out of pins before attaching symbols, orient cleanly, and avoid overlapping components or text.
+   - *(Note: A connector pin bank naturally contains both power and signal pins; electrical acceptance is verified by netlist connectivity and exact net naming, not by forbidding mixed pin types on one connector.)*
+
+---
+
+## 2. PCB Placement, Silkscreen & Noise Isolation
 
 1. **FPC Accessibility & Keepout**:
-   - Orient every FPC connector according to the actual cable insertion/exit direction so the cable can be inserted and latched freely without hitting components or board edges.
-   - **Never place any passive components (resistors, capacitors, etc.) inside an FPC connector's body or pad footprint area.**
-2. **Hand-Soldering Friendly Single-Side Assembly**:
-   - Default to single-side (Top layer) SMD assembly with adequate pad-to-pad clearance for hand soldering.
-   - Place decoupling capacitors tightly next to the corresponding IC/FPC power pins.
-   - For debug/touch headers (`3V3 / SCL / SDA / RST / INT / GND`), prefer **Top-layer circular exposed-copper SMD test pads** (`~1.27 mm / 50 mil` diameter, `>= 85 mil` pitch) with crisp Top-layer silkscreen labels instead of bulky pin headers.
+   - Orient every FPC connector for unobstructed cable insertion/latching; **never place passive components inside an FPC connector's body or pad footprint area.**
+2. **Hand-Soldering & Test Points**:
+   - Default to Top-layer SMD assembly with hand-soldering clearance; place decoupling caps next to power pins.
+   - Prefer Top-layer circular exposed-copper SMD test pads (`~1.27 mm / 50 mil`, `>= 85 mil` pitch) with clear silkscreen labels for debug/touch headers.
 3. **Noise Isolation (Boost Converter, Power Traces vs. High-Speed MIPI)**:
-   - Keep switching boost inductors (`L1`), diodes (`D1`), `SW` nodes, and power/backlight lines (`VCC_3V3`, `VLED_A`, `LED_K`) physically separated from MIPI differential pairs; keep the `SW` loop short and wide (`>= 16~18 mil`).
-   - Enforce **`>= 20~30 mil` (`0.5~0.75 mm`, or `>= 3W`)** clearance between MIPI traces and power/switching traces on the same layer, **never** route high-frequency switching nodes (`SW`) parallel to or directly under MIPI pairs, and place a **GND pour + stitching via fence** between the boost/power zone and MIPI corridor.
-   - If a compact outline forces `L1` or power components near MIPI traces, **relocate non-locked power-rail components** (e.g., `U3`, `L1`, `D1`, `C1~C5`, `R1~R4`, without moving user-locked `U1`/`U2` or board outline) to achieve clean separation. If layout trade-offs are still unclear or space is insufficient, **stop and ask the user for the next step** (e.g., whether to expand the board outline, move a specific part, or accept a shielded inductor).
+   - Keep switching boost inductors (`L1`), diodes (`D1`), `SW` nodes, and power/backlight lines (`VCC_3V3`, `VLED_A`, `LED_K`) separated from MIPI differential pairs; keep the `SW` loop short and wide (`>= 16~18 mil`).
+   - Enforce **`>= 20~30 mil` (`0.5~0.75 mm`, or `>= 3W`)** clearance on the same layer, avoid routing `SW` parallel to or directly under MIPI pairs, and place a **GND pour + stitching via fence** between the boost/power zone and MIPI corridor.
+   - If a compact outline crowds MIPI, **relocate non-locked power-rail components** (without moving user-locked `U1`/`U2` or board outline). If trade-offs remain unclear or space is insufficient, **stop and ask the user for the next step** (e.g., expand board outline, change part, or confirm shielded inductor).
 4. **Compact Outline with Fab Edge Clearance**:
-   - Keep board size compact without large wasted areas, while preserving full fab edge clearance (JLCPCB default: `>= 0.30 mm / 11.8 mil` from board outline to pads, vias, and tracks).
-5. **Silkscreen Keepout, Pin-1/Last-Pin Marking & Unified Orientation (丝印规范)**:
-   - **Never place silkscreen text/designators over any pad or component body** (must stay cleanly outside solder pads, vias, and component outlines).
-   - **Unified reading direction**: All silkscreen text on the same board side MUST face **one consistent direction** (e.g., all `0°` horizontal). **Never** mix opposite/perpendicular rotations (e.g., one designator at `90°` and another at `270°` is strictly forbidden).
-   - **Connector Pin-1 & Last-Pin Marking**: Clearly label **Pin 1** (`1`) and the **last pin** (e.g., `30`, `31`, `N`) on the silkscreen next to every plug-in/FPC connector (keeping labels outside pads and aligned with the unified silkscreen direction) for quick orientation and soldering/debugging verification.
-   - **Board-Level Display Spec Silkscreen Block (空白处标注屏幕参数)**: After routing is complete, find an open blank area on the silkscreen (non-overlapping with pads/components, aligned with the unified silkscreen direction) and add a concise parameter block listing:
-     - **屏幕尺寸** (Size, e.g., `4.3"`)
-     - **屏幕驱动 IC** (Driver IC, e.g., `ST7102 / TP:ST7123`)
-     - **分辨率** (Resolution, e.g., `480x800`)
-     - **座子 Pin 转换** (Pin mapping, e.g., `31P->30P`)
-     - **是否需要外接信号** (External signal needed, e.g., `ExtSig: No` or `ExtSig: TP_I2C`)
-     - **是否需要外接供电及电压** (External power & voltage, e.g., `ExtPWR: No` or `ExtPWR: 5V`)
+   - Keep board size compact while preserving fab edge clearance (JLCPCB default: `>= 0.30 mm / 11.8 mil`).
+5. **Silkscreen Keepout, Connector Pin Marking, Spec Block & Unified Orientation**:
+   - **Keepout**: Never place silkscreen over pads, vias, or component bodies.
+   - **Unified orientation**: All silkscreen text on the same board side MUST face **one consistent direction** (e.g., all `0°` horizontal); **never** mix `90°` and `270°` rotations.
+   - **Connector Pin-1 & Last-Pin Marking**: Label **`1`** and the **last pin** (e.g., `30`, `31`) cleanly beside every plug-in/FPC connector.
+   - **Display Parameter Block**: On an open blank silkscreen area, add: **屏幕尺寸**、**屏幕驱动 IC**、**分辨率**、**多少 Pin 转多少 Pin**、**是否需要外接信号**、**是否需要外接供电及电压（多少 V）**.
 
-## 4. Impedance Calculation & High-Speed MIPI Differential Routing Rules
+---
 
-1. **Pre-Routing Impedance Calculation & Auto Rule Configuration (先算阻抗再定线宽线距)**:
-   - **Never guess** differential trace width/spacing blindly before checking stackup. Always run [scripts/calc_impedance.py](./scripts/calc_impedance.py) first:
-     1. Read the board's live physical stackup via `await eda.pcb_Layer.getCurrentPhysicalStackingConfiguration()` (or pick the matching JLCPCB stackup preset: `jlc-2l-1.6`, `jlc-2l-1.0`, `jlc-2l-0.8`, `jlc-4l-7628`, `jlc-4l-3313`, `jlc-4l-2313`, `jlc-6l-3313`).
-     2. Solve exact trace width `W`, intra-pair spacing `S`, and coplanar ground gap `G` for the target impedance (`100 Ω` MIPI, `90 Ω` USB, `50 Ω` single-ended):
-        ```bash
-        python scripts/calc_impedance.py --stackup jlc-4l-3313 --target 100 --emit-easyeda-js
-        # Or for 2-layer 1.6mm CPWG:
-        python scripts/calc_impedance.py --stackup jlc-2l-1.6 --target 100 --g-mil 6 --emit-easyeda-js
-        # Or from dumped EasyEDA stackup JSON:
-        python scripts/calc_impedance.py --stackup-json stackup.json --target 100 --emit-easyeda-js
-        ```
-     3. Execute the emitted EasyEDA Pro V4 Bridge JS to:
-        - Register every differential pair via `eda.pcb_Drc.createDifferentialPair(name, netP, netN)`.
-        - Write the solved `W`, `S`, and intra-pair skew limit (`<= 5 mil / 0.127 mm`) directly into `cfg.Physics['Differential Pair'].differentialPair.form` (`strokeWidthTables`, `diffPairSpacingTables`, `differentailPairLenTolerMax` — keep EasyEDA's exact key spelling) via `eda.pcb_Drc.overwriteCurrentRuleConfiguration(cfg)`.
-     4. Route all differential pairs using the solved `W / S` (and keep Top GND pour clearance matched to `G` in 2-layer CPWG mode).
-   - **2-Layer vs. 4-Layer Rule of Thumb**: On 2-layer `1.6 mm` boards, rely on CPWG (tight top-layer GND clearance `G ≈ 6~10 mil`) for short low/mid-rate 2-Lane MIPI (`<= 300 Mbps`); for high-speed or 4-Lane MIPI (`> 500 Mbps`), proactively recommend a JLCPCB 4-layer stackup (`JLC04161H-3313` or `7628`).
-2. **Mandatory Paired Vias (严格成对过孔)**:
-   - Within every MIPI differential pair (`MIPI_CLK`, `MIPI_D0`, `MIPI_D1`, etc.), **P and N MUST have the exact same number of vias** (e.g., 2 vias on P and 2 vias on N).
-   - Transition layers symmetrically/side-by-side wherever possible so via parasitic L/C and Z-axis stub/barrel delay match identically.
-   - **Never** route one side of a differential pair with vias while leaving its partner purely on one layer (`2 vs 0` is forbidden).
-3. **Board-Wide 45° Routing & Intra-Pair Length Matching (全板导线禁止 90° 直角)**:
-   - **ALL PCB traces on the entire board** (including power, backlight, low-speed control, touch, and MIPI differential pairs) **MUST NOT have 90° right-angle corners**, overlapping/crossing traces, or 90° rectangular meander loops.
-   - Route every trace with **45° chamfered corners** (or smooth arcs), and use **45° beveled serpentine tuning** on MIPI differential pairs to match intra-pair lengths tightly (target `0.0 mil` skew; always within `<= 5 mil`).
-4. **Keep Low-Speed Signals Out of the MIPI Corridor + Add GND Via Fence**:
-   - Low-speed DC/control signals (such as `LCM_RST`, backlight `VLED_A`/`LED_K`, or `TP_*`) must **not** parallel MIPI pairs closely or cut through the MIPI via-transition corridor if an alternate path exists.
-   - Route low-speed signals around the board perimeter or cleanly through unused connector interior space (e.g., routing `LCM_RST` from an FPC pin into the connector interior, down the edge, then via to Bottom along the board edge).
-   - Populate the cleared space flanking MIPI pairs and near MIPI layer-transition vias with **GND stitching/shielding vias** (`12/24 mil` default) for a continuous low-inductance return path.
+## 3. Impedance Estimation & MIPI Routing Rules
 
-## 5. Teardrops, Copper Pours, DRC & EasyEDA Pro API Verification
+1. **Impedance Estimation & Candidate Sizing (先估算再配置，不将残差当成品精度)**:
+   - Run [scripts/calc_impedance.py](./scripts/calc_impedance.py) to generate **impedance estimates and candidate `W / S / G`** from the live stackup (`getCurrentPhysicalStackingConfiguration()`, EDA v4.2+) or matching JLCPCB preset:
+     ```bash
+     python scripts/calc_impedance.py --stackup jlc-4l-3313 --target 100 --pairs "MIPI_CLK:MIPI_CLKP:MIPI_CLKN,..." --emit-easyeda-js
+     ```
+   - Only emit/apply EasyEDA rules when `status === "solved"` (`best_effort` / `infeasible` must **never** auto-write rules; single-ended `--kind single` must never emit differential rules).
+   - Record effective `h / Er / t / soldermask` assumptions, transmission-line model, param sources, and model validity bounds (`in_range`). **Never** report solver residual as fabricated PCB impedance accuracy; production builds must be cross-checked against the fab's stackup & impedance calculator.
+   - When executing emitted JS, verify `createDifferentialPair`, `overwriteCurrentRuleConfiguration`, `save`, and **read-back values** all succeed before reporting `applied`.
+   - *Conditional rule of thumb*: On 2-layer `1.6 mm` boards, CPWG (`G ≈ 6~10 mil`) is typically acceptable only for short, low/mid **per-lane** rate MIPI (e.g., `<= 300 Mbps/lane`); for `> 500 Mbps/lane`, recommend a 4-layer stackup (`JLC04161H-3313` or `7628`) — never treat this heuristic as a pass/fail gate.
+2. **Board-Wide 45° Routing Style**:
+   - **Default routing rule**: **ALL traces on the board** (power, backlight, control, touch, MIPI) avoid 90° right-angle corners and overlapping traces, using **45° chamfered corners** (without adding unnecessary vias or breaking high-speed reference planes for low-speed aesthetics).
+3. **Sourced Skew Budget & Stop-Tuning Rule**:
+   - Distinguish **intra-pair P/N skew**, **data-to-clock skew**, **lane-to-lane skew**, and **end-to-end link budget** (host + adapter + FPC + panel).
+   - Default conservative intra-pair target is `<= 5 mil` unless endpoint docs specify otherwise (e.g., ESP32-P4 `<= 10 mil`, TI SN65DPHY440SS `<= 5 mil`); always record the **source** of the limit.
+   - **Once the project skew budget is met, stop tuning** — do **not** add unnecessary serpentines, extra layer transitions, or damage reference planes just to force a display readout to `0.0 mil`. Compensate near the mismatch point and re-check local spacing/coupling.
+4. **Paired Layer Transitions & Minimized Vias**:
+   - Minimize layer transitions where practical. When transitions are required, keep P and N **strictly paired** in via count, drill/pad size, start/end layers, and surrounding reference environment, with nearby **GND return vias**.
+5. **Per-Segment Reference Plane & Return-Path Verification (逐段参考地核验)**:
+   - Low-speed signals (`LCM_RST`, `VLED_A`, `LED_K`, `TP_*`) must not parallel MIPI closely or cut through the MIPI via corridor; route them via perimeter or unused connector interior space and fill cleared corridors with **GND shielding vias**.
+   - **For every MIPI segment**, explicitly check:
+     - Signal layer and which GND plane serves as its reference;
+     - Whether any trace, slot, cutout, or pour clearance on the reference layer crosses underneath (e.g., Bottom `VLED_A`/`LED_K` crossing under Top MIPI segments);
+     - Return-path GND vias at every layer transition;
+     - For CPWG, post-pour coplanar GND gap `G`, continuity, and stitching.
+   - Mark any unverified segment item as **`NOT_CHECKED`**.
 
-1. **Apply Default Teardrops After Routing (画完后默认添加泪滴)**:
-   - Once all routing (MIPI, power, backlight, control, touch) is finished and before final pour rebuild & DRC, **apply EasyEDA Pro V4's default Teardrop setting** (工具 → 添加泪滴 / *Tools → Teardrop* with default settings) to reinforce pad-to-track and via-to-track junctions (and avoid necking/acid traps).
-   - If automating via EasyEDA Bridge where no direct `addTeardrop` API is exposed, prompt/trigger the user to run **工具 → 泪滴 → 添加全部（默认参数）** before final pour rebuild & DRC, or verify teardrops are present prior to Gerber export.
-2. **Synchronize Pours with Board Outline**:
-   - Whenever the board outline changes or routing is updated, update Top (`Layer 1`) and Bottom (`Layer 2`) GND pour outlines to match the exact current board outline and call `rebuildCopperRegion()`.
-   - Verify no isolated copper islands and no unconnected GND pads (e.g., FPC mounting tabs or decoupling cap GND pads).
-3. **EasyEDA Pro API Via Connectivity Gotcha**:
-   - Vias created via `eda.pcb_PrimitiveVia.create(...)` can leave EasyEDA Pro's internal L1↔L2 connectivity graph stale, causing false `0`-length ratlines or unconnected DRC errors.
-   - **Always** run a pass of `eda.pcb_PrimitiveVia.modify(id, { net, x, y, holeDiameter, diameter })` over all vias, rebuild pours, and `await eda.pcb_Document.save()` before running DRC.
-4. **Mandatory 0-DRC + Visual Inspection Gate**:
-   - A PCB task is **not complete** until all of the following pass:
-     - `eda.pcb_Document.getRatlines().total === 0`
-     - `eda.pcb_Drc.check(false, true, false)` returns `true` and verbose DRC reports **0 errors / 0 warnings**
-     - Saved via `eda.pcb_Document.save()`
-     - Full-board render captured (`eda.dmt_EditorControl.getCurrentRenderedAreaImage()`) and visually inspected via `read_file` to confirm zero DRC markers, clean paired vias, clean silkscreen, and intact GND pours.
+---
+
+## 4. Teardrops, Pours, DRC & Final Report
+
+1. **Default Teardrops & Symmetry Re-Check**:
+   - In `design`/`repair` mode, after routing completes, apply EasyEDA Pro V4's default **Teardrop** setting (*Tools → Teardrop* / 工具 → 泪滴 → 默认添加); in the high-speed differential zone, re-check trace spacing, symmetry, and local geometry before final pour/DRC.
+2. **Synchronize Pours & Targeted Via Connectivity Refresh**:
+   - Align Top/Bottom GND pours to the exact current board outline and call `rebuildCopperRegion()`, verifying zero copper islands and zero floating GND pads.
+   - *EasyEDA Pro V4 API workaround*: If newly created vias report false `0`-length ratlines, run `eda.pcb_PrimitiveVia.modify(...)` on the affected vias and `save()` before DRC.
+3. **0-DRC Integrity & Visual Gate**:
+   - **Never** relax existing DRC/fab rules just to obtain a superficial `0 DRC`.
+   - `design`/`repair` is only complete when `ratlines.total === 0`, `pcb_Drc.check()` passes with `0` errors/warnings under project rules, document is saved, and full-board + key local screenshots are visually inspected.
+
+### Mandatory Final Verification Report Format
+Always conclude with a structured status report covering:
+1. **Connectivity & DRC**: ratline count, DRC errors/warnings, rule configuration name.
+2. **Differential Pairs**: pair list, P/N lengths, intra-pair & inter-pair skew (with budget source), via counts/layers.
+3. **Reference Plane**: per-segment reference continuity, any crossings/splits, return-path vias, CPWG `G` status.
+4. **Impedance**: parameter sources, model, estimated `Zdiff`/`Z0`, validity bounds, and EDA rule read-back status.
+5. **Mechanical Lock Diff**: before vs. after comparison of board outline and locked connectors (`U1`/`U2`).
+6. **Visual Inspection**: full-board & key local screenshots checked.
+7. **Unfinished / `NOT_CHECKED` / `FAIL`**: explicit list with reasons.

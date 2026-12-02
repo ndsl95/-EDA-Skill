@@ -68,13 +68,13 @@ Before editing or auditing, record and verify these concrete inputs:
 ## 3. Impedance Estimation & MIPI Routing Rules
 
 1. **Impedance Estimation & Candidate Sizing (先估算再配置，不将残差当成品精度)**:
-   - Run [scripts/calc_impedance.py](./scripts/calc_impedance.py) to generate **impedance estimates and candidate `W / S / G`** from the live stackup (`getCurrentPhysicalStackingConfiguration()`, EDA v4.2+) or matching JLCPCB preset:
+   - Run [scripts/calc_impedance.py](./scripts/calc_impedance.py) to generate **impedance estimates and candidate `W / S / G`** from the live stackup (`getCurrentPhysicalStackingConfiguration()`, EDA v4.2+) or matching JLCPCB preset, passing the exact full pair list verified against the project's lane count and explicit target layer keys (`--layer-keys`):
      ```bash
-     python scripts/calc_impedance.py --stackup jlc-4l-3313 --target 100 --pairs "MIPI_CLK:MIPI_CLKP:MIPI_CLKN,..." --emit-easyeda-js
+     python scripts/calc_impedance.py --stackup jlc-4l-3313 --target 100 --pairs "MIPI_CLK:MIPI_CLKP:MIPI_CLKN,MIPI_D0:MIPI_D0P:MIPI_D0N,MIPI_D1:MIPI_D1P:MIPI_D1N" --layer-keys "1" --emit-easyeda-js
      ```
-   - Only emit/apply EasyEDA rules when `status === "solved"` (`best_effort` / `infeasible` must **never** auto-write rules; single-ended `--kind single` must never emit differential rules).
-   - Record effective `h / Er / t / soldermask` assumptions, transmission-line model, param sources, and model validity bounds (`in_range`). **Never** report solver residual as fabricated PCB impedance accuracy; production builds must be cross-checked against the fab's stackup & impedance calculator.
-   - When executing emitted JS, verify `createDifferentialPair`, `overwriteCurrentRuleConfiguration`, `save`, and **read-back values** all succeed before reporting `applied`.
+   - Auto-emitting/applying EasyEDA rules requires **`status === "solved"` AND `model_validity.in_range === true`** (`out_of_model_range`, `best_effort`, and `infeasible` block script generation; `--kind single --emit-easyeda-js` is rejected; malformed/duplicate `--pairs` or invalid numeric arguments fail with exit code `2`).
+   - Record effective `h / Er / t / soldermask` assumptions, transmission-line model, param sources, and model validity bounds (`in_range`, Kirschning–Jansen `0.1 <= W/h <= 10`, `0.1 <= S/h <= 10`, `1 <= Er <= 18`). **Never** report solver residual as fabricated PCB impedance accuracy; production builds must be cross-checked against the fab's stackup & impedance calculator.
+   - Emitted JS runs all read-only pre-checks before any write, scopes updates strictly to `--layer-keys` (leaving unrelated layer rows untouched), checks existing `minValue`/`maxValue` bounds, verifies full `(name, positiveNet, negativeNet)` and rule read-back, checks `save() === true`, and reports exact `partialChanges` on mid-flight failure.
    - *Conditional rule of thumb*: On 2-layer `1.6 mm` boards, CPWG (`G ≈ 6~10 mil`) is typically acceptable only for short, low/mid **per-lane** rate MIPI (e.g., `<= 300 Mbps/lane`); for `> 500 Mbps/lane`, recommend a 4-layer stackup (`JLC04161H-3313` or `7628`) — never treat this heuristic as a pass/fail gate.
 2. **Board-Wide 45° Routing Style**:
    - **Default routing rule**: **ALL traces on the board** (power, backlight, control, touch, MIPI) avoid 90° right-angle corners and overlapping traces, using **45° chamfered corners** (without adding unnecessary vias or breaking high-speed reference planes for low-speed aesthetics).
@@ -98,20 +98,25 @@ Before editing or auditing, record and verify these concrete inputs:
 ## 4. Teardrops, Pours, DRC & Final Report
 
 1. **Default Teardrops & Symmetry Re-Check**:
-   - In `design`/`repair` mode, after routing completes, apply EasyEDA Pro V4's default **Teardrop** setting (*Tools → Teardrop* / 工具 → 泪滴 → 默认添加); in the high-speed differential zone, re-check trace spacing, symmetry, and local geometry before final pour/DRC.
+   - In `design` (or `repair` when within the declared repair scope), after routing completes, apply EasyEDA Pro V4's default **Teardrop** setting (*Tools → Teardrop* / 工具 → 泪滴 → 默认添加); in the high-speed differential zone, re-check trace spacing, symmetry, and local geometry before final pour/DRC.
 2. **Synchronize Pours & Targeted Via Connectivity Refresh**:
-   - Align Top/Bottom GND pours to the exact current board outline and call `rebuildCopperRegion()`, verifying zero copper islands and zero floating GND pads.
+   - In `design` (or `repair` within declared scope), align Top/Bottom GND pours to the current board outline and call `rebuildCopperRegion()`, verifying zero copper islands and zero floating GND pads.
    - *EasyEDA Pro V4 API workaround*: If newly created vias report false `0`-length ratlines, run `eda.pcb_PrimitiveVia.modify(...)` on the affected vias and `save()` before DRC.
-3. **0-DRC Integrity & Visual Gate**:
+3. **0-DRC Integrity & Mode-Specific Acceptance (`design` vs. `repair`)**:
    - **Never** relax existing DRC/fab rules just to obtain a superficial `0 DRC`.
-   - `design`/`repair` is only complete when `ratlines.total === 0`, `pcb_Drc.check()` passes with `0` errors/warnings under project rules, document is saved, and full-board + key local screenshots are visually inspected.
+   - **`design` & Manufacturing Sign-Off**: Requires full-board `ratlines.total === 0`, `pcb_Drc.check()` passing with `0` errors / `0` warnings under project rules, saved document, and full-board + key local visual inspection.
+   - **`repair` (Diff-Based Scoped Acceptance)**:
+     - Capture the baseline DRC list and explicit repair scope at task start; keep teardrops and pour edits within the declared scope.
+     - At completion, separate DRC results into: **(a) Target issues fixed**, **(b) Newly introduced issues (MUST be 0)**, and **(c) Pre-existing out-of-scope issues (untouched)**.
+     - A targeted repair can conclude as **`TASK_COMPLETED` (修复完成)** while still reporting **`NOT_SIGNED_OFF` (整板制造验收未通过)** if pre-existing out-of-scope DRC issues remain — never silently expand scope just to hide unrelated pre-existing warnings.
 
 ### Mandatory Final Verification Report Format
 Always conclude with a structured status report covering:
-1. **Connectivity & DRC**: ratline count, DRC errors/warnings, rule configuration name.
-2. **Differential Pairs**: pair list, P/N lengths, intra-pair & inter-pair skew (with budget source), via counts/layers.
-3. **Reference Plane**: per-segment reference continuity, any crossings/splits, return-path vias, CPWG `G` status.
-4. **Impedance**: parameter sources, model, estimated `Zdiff`/`Z0`, validity bounds, and EDA rule read-back status.
-5. **Mechanical Lock Diff**: before vs. after comparison of board outline and locked connectors (`U1`/`U2`).
-6. **Visual Inspection**: full-board & key local screenshots checked.
-7. **Unfinished / `NOT_CHECKED` / `FAIL`**: explicit list with reasons.
+1. **Task Status & Sign-Off Verdict**: Explicitly separate **Task Status** (`TASK_COMPLETED` / `TASK_BLOCKED`) from **Design Sign-Off** (`SIGNED_OFF` / `NOT_SIGNED_OFF`). If any mandatory check is `NOT_CHECKED` or `FAIL`, sign-off MUST be **`NOT_SIGNED_OFF`**.
+2. **Connectivity & DRC**: ratline count, DRC errors/warnings, rule configuration name (in `repair` mode: target fixed / newly introduced / pre-existing out-of-scope).
+3. **Differential Pairs**: pair list, P/N lengths, intra-pair & inter-pair skew (with budget source), via counts/layers.
+4. **Reference Plane**: per-segment reference continuity, any crossings/splits, return-path vias, CPWG `G` status.
+5. **Impedance**: parameter sources, model, estimated `Zdiff`/`Z0`, validity bounds, and EDA rule read-back status.
+6. **Mechanical Lock Diff**: before vs. after comparison of board outline and locked connectors (`U1`/`U2`).
+7. **Visual Inspection**: full-board & key local screenshots checked.
+8. **Unfinished / `NOT_CHECKED` / `FAIL`**: explicit list with reasons.

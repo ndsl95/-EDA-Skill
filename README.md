@@ -77,14 +77,14 @@
 
 ## 新增：阻抗估算、候选尺寸生成与 EasyEDA V4 规则下发
 
-本 Skill 内置零第三方依赖的 [scripts/calc_impedance.py](./scripts/calc_impedance.py)（纯 Python 3 标准库），支持在布线前按**嘉立创标准层压**或从嘉立创 EDA V4（v4.2+）读取的真实层叠 JSON 生成**阻抗估算与候选线宽/线距（`W / S / G`）**，检查模型适用范围与容差状态（`solved` / `best_effort` / `infeasible`），并在满足容差且为差分模式时一键生成带**回读核验**的嘉立创 EDA V4 Bridge JS 脚本。
+本 Skill 内置零第三方依赖的 [scripts/calc_impedance.py](./scripts/calc_impedance.py)（纯 Python 3 标准库），支持在布线前按**嘉立创标准层压**或从嘉立创 EDA V4（v4.2+）读取的真实层叠 JSON 生成**阻抗估算与候选线宽/线距（`W / S / G`）**，检查模型适用范围与容差状态（`solved` / `out_of_model_range` / `best_effort` / `infeasible`），并仅在**同时满足容差、模型适用范围且为差分模式**时生成带**全量前置校验、指定层写入范围与完整 `(name, P, N)` 回读核验**的嘉立创 EDA V4 Bridge JS 脚本。
 
-> **重要区分**：脚本输出的偏差为**当前公式模型的求解残差**，不等同于成品 PCB 的实测阻抗精度；用于生产的参数仍须结合板厂层叠与阻抗计算结果核对。目标阻抗无法满足时脚本会拒绝生成规则脚本并给出可调参数建议。
+> **重要区分**：脚本输出的偏差为**当前公式模型的求解残差**，不等同于成品 PCB 的实测阻抗精度；用于生产的参数仍须结合板厂层叠与阻抗计算结果核对。目标阻抗无法满足或超出模型适用范围时脚本会拒绝生成规则脚本并给出可调参数建议。
 
 ### 支持的嘉立创标准层压预设
 | 预设名 | 层压结构 | 默认模型 | 典型 `100 Ω` MIPI 差分推荐 (`W / S`) |
 | --- | --- | :---: | --- |
-| `jlc-2l-1.6` | 2 层 `1.6 mm` FR4（1 oz） | CPWG 共面波导 (`G=6 mil`) | `8.1 / 6.0 mil`（`99.98 Ω`） |
+| `jlc-2l-1.6` | 2 层 `1.6 mm` FR4（1 oz） | CPWG 共面波导 (`G=6 mil`) | `11.0 / 8.0 mil`（`100.08 Ω`，模型范围内） |
 | `jlc-2l-1.0` | 2 层 `1.0 mm` FR4（1 oz） | CPWG 共面波导 (`G=8 mil`) | `8.3 / 6.0 mil`（`100.09 Ω`） |
 | `jlc-2l-0.8` | 2 层 `0.8 mm` FR4（1 oz） | CPWG 共面波导 (`G=8 mil`) | `8.2 / 6.0 mil`（`99.93 Ω`） |
 | `jlc-4l-7628` | 4 层 `1.6 mm` `JLC04161H-7628`（L1-L2 `0.2104 mm`） | 微带线（Microstrip） | `7.1 / 5.0 mil` 或 `8.0 / 6.0 mil` |
@@ -94,21 +94,21 @@
 
 ### 常用命令示例
 ```bash
-# 1. 反算 4 层 3313 叠层 100Ω MIPI 差分线宽/线距，并生成 EasyEDA V4 规则下发脚本
-python scripts/calc_impedance.py --stackup jlc-4l-3313 --target 100 --emit-easyeda-js
+# 1. 反算 4 层 3313 叠层 100Ω MIPI 差分线宽/线距，并生成带前置检查与回读核验的 EasyEDA V4 规则脚本（仅更新层键 1）
+python scripts/calc_impedance.py --stackup jlc-4l-3313 --target 100 --pairs "MIPI_CLK:MIPI_CLKP:MIPI_CLKN,MIPI_D0:MIPI_D0P:MIPI_D0N,MIPI_D1:MIPI_D1P:MIPI_D1N" --layer-keys "1" --emit-easyeda-js
 
-# 2. 反算 2 层 1.6mm 共面波导 (G=6 mil) 100Ω MIPI 线宽/线距
-python scripts/calc_impedance.py --stackup jlc-2l-1.6 --target 100 --g-mil 6 --emit-easyeda-js
+# 2. 反算 2 层 1.6mm 共面波导 (G=6 mil) 100Ω MIPI 线宽/线距（自动优先选择模型范围内候选 11.0/8.0 mil）
+python scripts/calc_impedance.py --stackup jlc-2l-1.6 --target 100 --g-mil 6 --pairs "MIPI_CLK:MIPI_CLKP:MIPI_CLKN,MIPI_D0:MIPI_D0P:MIPI_D0N,MIPI_D1:MIPI_D1P:MIPI_D1N" --layer-keys "1" --emit-easyeda-js
 
 # 3. 已知线宽线距，正向核算当前阻抗 (如 2 层 1.6mm W=8/S=8/G=10 mil)
 python scripts/calc_impedance.py --stackup jlc-2l-1.6 --w-mil 8 --s-mil 8 --g-mil 10
 
-# 4. 计算 90Ω USB 差分 或 50Ω 单端射频/时钟线
+# 4. 估算 90Ω USB 差分 或 50Ω 单端射频/时钟线（单端仅估算，禁止 --emit-easyeda-js）
 python scripts/calc_impedance.py --stackup jlc-4l-7628 --target 90
 python scripts/calc_impedance.py --stackup jlc-4l-3313 --kind single --target 50
 
 # 5. 直接读取 eda.pcb_Layer.getCurrentPhysicalStackingConfiguration() 导出的叠层 JSON
-python scripts/calc_impedance.py --stackup-json stackup.json --target 100 --emit-easyeda-js
+python scripts/calc_impedance.py --stackup-json stackup.json --target 100 --pairs "MIPI_CLK:MIPI_CLKP:MIPI_CLKN,MIPI_D0:MIPI_D0P:MIPI_D0N,MIPI_D1:MIPI_D1P:MIPI_D1N" --layer-keys "1" --emit-easyeda-js
 ```
 
 > 生成的 JS 脚本会通过嘉立创 EDA V4 API 自动调用 `eda.pcb_Drc.createDifferentialPair()` 注册差分对，并将算好的线宽（`strokeWidthTables`）、对内间距（`diffPairSpacingTables`）和对内等长容差（`differentailPairLenTolerMax`）直接写入当前 DRC 规则配置。
@@ -141,10 +141,10 @@ python scripts/calc_impedance.py --stackup-json stackup.json --target 100 --emit
 - **低速线让路 + GND 屏蔽地孔围栏**：`LCM_RST` 等低速线借连接器内部空区或板边绕行，腾出的高速走廊布置 GND 缝合/屏蔽地孔。
 
 ### 5. 泪滴、铺铜、0 DRC 与执行模式规范
-- **三模式分离（`audit` / `design` / `repair`）**：纯检查/审阅（`audit`）严禁修改规则、加泪滴、改过孔或保存文档。
-- **默认添加泪滴与对称复核**：全部布线完成后执行默认参数添加泪滴（工具 → 泪滴），并在高速差分区域复核线距与对称性，再进入最终灌铜与 DRC。
+- **三模式分离（`audit` / `design` / `repair`）**：纯检查/审阅（`audit`）严禁修改规则、加泪滴、改过孔或保存文档；局部修复（`repair`）按修改前后差异独立验收（分别报告目标修复项、新增问题 `=0`、范围外旧问题），避免无故扩大改动范围；新设计与制造交付仍要求整板 `0` 飞线、`0` 错误、`0` 警告。
+- **默认添加泪滴与对称复核**：全部布线完成后（`repair` 遵循本次修复范围）执行默认参数添加泪滴（工具 → 泪滴），并在高速差分区域复核线距与对称性，再进入最终灌铜与 DRC。
 - **铺铜同步与 0 DRC 诚信原则**：顶/底层 GND 铺铜外框同步对齐最新板框并重建铜区；**严禁通过放宽既有规则来获取表面上的 `0 DRC`**。
-- **机械约束前后数据比对**：开始与结束自动对比板框及锁定器件（`U1`/`U2`）的坐标、角度与图层，并连同全板/局部截图与 `NOT_CHECKED` 清单输出固定验收报告（注：上述 RK3566 + ST7102 案例已通过嘉立创 EDA V4 `0` 飞线、`0` DRC 及全板目视检查）。
+- **任务完成与验收通过分离**：报告明确区分 `TASK_COMPLETED`（任务完成）与 `SIGNED_OFF` / `NOT_SIGNED_OFF`（设计验收通过/未通过），凡存在 `NOT_CHECKED` 或 `FAIL` 必需项一律标注 `NOT_SIGNED_OFF`；并附机械锁定前后数据比对与全板/局部截图（注：上述 RK3566 + ST7102 案例已通过嘉立创 EDA V4 `0` 飞线、`0` DRC 及全板目视检查）。
 
 ---
 

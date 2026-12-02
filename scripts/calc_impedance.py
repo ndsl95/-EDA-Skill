@@ -6,8 +6,8 @@ Zero-dependency Python 3 tool for estimating single-ended (Z0) and
 differential (Zdiff) impedance on 2-layer and 4/6-layer JLCPCB stackups
 (Edge-Coupled Microstrip and Edge-Coupled CPWG), generating candidate trace
 width (W) and spacing (S) for target impedance (e.g. 100 Ohm MIPI, 90 Ohm USB,
-50 Ohm SE), checking model validity bounds, and emitting verified EasyEDA Pro V4
-Bridge JavaScript to configure differential pairs and DRC rules safely.
+50 Ohm SE), enforcing model validity bounds (Kirschning-Jansen / Hammerstad-Jensen),
+and emitting pre-checked, layer-scoped, read-back-verified EasyEDA Pro V4 Bridge JS.
 """
 
 import argparse
@@ -121,6 +121,17 @@ JLCPCB_PRESETS = {
         "reference_layer": "L2 (Inner1 GND)",
     },
 }
+
+
+def fail_cli(message: str, as_json: bool, code: int = 2, extra: dict | None = None):
+    payload = {"status": "error", "error": message, "easyeda_js": None}
+    if extra:
+        payload.update(extra)
+    if as_json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"ERROR: {message}", file=sys.stderr)
+    sys.exit(code)
 
 
 def agm_elliptic_k_ratio(k: float) -> float:
@@ -244,8 +255,8 @@ def cpwg_differential(w: float, s: float, g_cpw: float, h: float, t: float, er: 
     """
     Edge-coupled Differential CPWG (top coplanar GND at distance g_cpw + bottom GND at distance h).
     Combines coupled microstrip odd-mode admittance with strictly monotonic outer coplanar-slot
-    admittance. Note: uses empirical outer-admittance factor (0.85) for estimation; verify with
-    fab field solver for production-critical impedance control.
+    admittance. Uses empirical outer-admittance factor (0.85) for estimation; verify with fab
+    2D field solver for production-critical impedance control.
     """
     ms = microstrip_differential(w, s, h, t, er, soldermask=soldermask)
     z0_cpw, er_cpw = cpwg_single_ended(w, g_cpw, h, t, er, soldermask=soldermask)
@@ -273,31 +284,33 @@ def cpwg_differential(w: float, s: float, g_cpw: float, h: float, t: float, er: 
 
 
 def check_model_validity(mode: str, kind: str, w_mil: float, s_mil: float, g_mil: float, h_mm: float, er: float):
-    """Check Kirschning-Jansen / Hammerstad-Jensen applicability bounds (per Qucs)."""
+    """Check Kirschning-Jansen (0.1<=W/h<=10, 0.1<=S/h<=10, 1<=Er<=18) & Hammerstad-Jensen bounds."""
     w = w_mil * MIL_TO_MM
     s = s_mil * MIL_TO_MM
     u = w / max(h_mm, 1e-9)
     g = s / max(h_mm, 1e-9)
-    warnings = []
+    range_violations = []
+    notes = []
 
     if not (1.0 <= er <= 18.0):
-        warnings.append(f"Er={er:.2f} outside Kirschning-Jansen range [1, 18]")
+        range_violations.append(f"Er={er:.2f} outside Kirschning-Jansen range [1, 18]")
     if kind == "single" and mode == "microstrip":
         if not (0.05 <= u <= 20.0):
-            warnings.append(f"W/h={u:.3f} outside Hammerstad-Jensen range [0.05, 20]")
+            range_violations.append(f"W/h={u:.4f} outside Hammerstad-Jensen range [0.05, 20]")
     elif kind == "diff":
-        if not (0.1 <= u <= 20.0):
-            warnings.append(f"W/h={u:.3f} outside Kirschning-Jansen range [0.1, 20]")
+        if not (0.1 <= u <= 10.0):
+            range_violations.append(f"W/h={u:.4f} outside Kirschning-Jansen range [0.1, 10]")
         if not (0.1 <= g <= 10.0):
-            warnings.append(f"S/h={g:.3f} outside Kirschning-Jansen range [0.1, 10]")
+            range_violations.append(f"S/h={g:.4f} outside Kirschning-Jansen range [0.1, 10]")
         if mode == "cpwg":
-            warnings.append("CPWG differential uses empirical outer-admittance factor (0.85); cross-check with fab 2D field solver for critical builds")
+            notes.append("CPWG differential uses empirical outer-admittance factor (0.85); cross-check with fab 2D field solver for production builds")
 
     return {
-        "in_range": len([x for x in warnings if "outside" in x]) == 0,
+        "in_range": len(range_violations) == 0,
         "u_w_over_h": round(u, 4),
         "g_s_over_h": round(g, 4) if kind == "diff" else None,
-        "warnings": warnings,
+        "range_violations": range_violations,
+        "warnings": range_violations + notes,
     }
 
 
@@ -356,7 +369,7 @@ def solve_width_for_target(
 
     best_w_rounded = max(min_w_mil, round(best_w, 1))
     res = eval_impedance(mode, kind, best_w_rounded, s_mil, g_mil, h_mm, t_mm, er)
-    residual_pct = (res["primary"] - target_ohm) / target_ohm * 100.0
+    raw_residual_pct = (res["primary"] - target_ohm) / target_ohm * 100.0
     validity = check_model_validity(mode, kind, best_w_rounded, s_mil, g_mil, h_mm, er)
     return {
         "w_mil": best_w_rounded,
@@ -366,26 +379,43 @@ def solve_width_for_target(
         "g_mil": round(g_mil, 1),
         "g_mm": round(g_mil * MIL_TO_MM, 4),
         "z_ohm": round(res["primary"], 2),
-        "solver_residual_pct": round(residual_pct, 2),
+        "solver_residual_pct": round(raw_residual_pct, 2),
+        "_raw_residual_pct": raw_residual_pct,
         "clamped": clamped,
         "model_validity": validity,
         "details": {k: round(v, 2) for k, v in res.items() if k != "primary"},
     }
 
 
-def classify_solution(best: dict, tol_pct: float, mode: str, spec: dict):
-    """Classify candidate into solved / best_effort / infeasible and provide remediation hints."""
-    abs_err = abs(best["solver_residual_pct"])
-    if abs_err <= tol_pct:
+def classify_solution(best: dict, target_ohm: float, tol_pct: float, mode: str, spec: dict):
+    """Classify candidate into solved / out_of_model_range / best_effort / infeasible."""
+    raw_err = best["_raw_residual_pct"]
+    abs_err = abs(raw_err)
+    in_range = best["model_validity"]["in_range"]
+
+    if abs_err <= tol_pct and in_range:
         return "solved", None, []
+
+    if abs_err <= tol_pct and not in_range:
+        viol = "; ".join(best["model_validity"]["range_violations"])
+        reason = (
+            f"Candidate hits target within ±{tol_pct:.1f}% ({best['z_ohm']} Ohm, residual {raw_err:+.2f}%), "
+            f"but exceeds analytical model validity bounds ({viol}). Automatic rule emission blocked."
+        )
+        adjustments = [
+            "Increase spacing s_mil or width w_mil so S/h >= 0.1 and W/h >= 0.1",
+            "Use a thinner dielectric stackup (e.g. 4-layer JLC04161H-7628 or 3313)",
+            "Cross-check candidate with a 2D field solver / fab impedance calculator before applying",
+        ]
+        return "out_of_model_range", reason, adjustments
 
     status = "best_effort" if abs_err <= 20.0 else "infeasible"
     adjustments = []
     if best["clamped"] == "min_w":
         reason = (
             f"Minimum trace width limit (min_w={spec['min_w_mil']} mil) prevents raising "
-            f"estimated impedance above {best['z_ohm']} Ohm (target {round(best['z_ohm'] / (1 + best['solver_residual_pct']/100), 1)} Ohm, "
-            f"residual {best['solver_residual_pct']:+.2f}% exceeds ±{tol_pct:.1f}%)."
+            f"estimated impedance above {best['z_ohm']} Ohm (target {target_ohm:.1f} Ohm, "
+            f"residual {raw_err:+.2f}% exceeds ±{tol_pct:.1f}%)."
         )
         adjustments = [
             "Increase dielectric thickness h_mm (e.g. switch from 3313 to JLC04161H-7628)",
@@ -397,7 +427,7 @@ def classify_solution(best: dict, tol_pct: float, mode: str, spec: dict):
     elif best["clamped"] == "max_w":
         reason = (
             f"Maximum trace width search bound prevents lowering estimated impedance below "
-            f"{best['z_ohm']} Ohm (residual {best['solver_residual_pct']:+.2f}% exceeds ±{tol_pct:.1f}%)."
+            f"{best['z_ohm']} Ohm (residual {raw_err:+.2f}% exceeds ±{tol_pct:.1f}%)."
         )
         adjustments = [
             "Decrease dielectric thickness h_mm (e.g. use 4-layer stackup)",
@@ -406,9 +436,52 @@ def classify_solution(best: dict, tol_pct: float, mode: str, spec: dict):
         if mode == "cpwg":
             adjustments.append("Decrease coplanar ground gap g_mil")
     else:
-        reason = f"Best candidate residual {best['solver_residual_pct']:+.2f}% exceeds tolerance ±{tol_pct:.1f}%."
+        reason = f"Best candidate residual {raw_err:+.2f}% exceeds tolerance ±{tol_pct:.1f}%."
         adjustments = ["Adjust stackup h_mm, spacing s_mil, or tolerance --tol-pct"]
     return status, reason, adjustments
+
+
+def parse_pairs_strict(pairs_str: str):
+    """Strictly validate comma-separated Name:NetP:NetN entries (never silently drop malformed items)."""
+    if not pairs_str or not pairs_str.strip():
+        raise ValueError("--pairs cannot be empty.")
+    items = [x.strip() for x in pairs_str.split(",")]
+    parsed = []
+    seen_names = set()
+    seen_nets = set()
+    for idx, raw in enumerate(items, start=1):
+        if not raw:
+            raise ValueError(f"Empty pair entry at position {idx} in --pairs='{pairs_str}'.")
+        parts = [p.strip() for p in raw.split(":")]
+        if len(parts) != 3 or any(not p for p in parts):
+            raise ValueError(f"Invalid pair entry '{raw}' (expected exact 'Name:NetP:NetN' with non-empty fields).")
+        name, net_p, net_n = parts
+        if net_p == net_n:
+            raise ValueError(f"Differential pair '{name}' cannot use the same net for P and N ('{net_p}').")
+        if name in seen_names:
+            raise ValueError(f"Duplicate differential pair name '{name}' in --pairs.")
+        if net_p in seen_nets:
+            raise ValueError(f"Net '{net_p}' is assigned to multiple differential pairs.")
+        if net_n in seen_nets:
+            raise ValueError(f"Net '{net_n}' is assigned to multiple differential pairs.")
+        seen_names.add(name)
+        seen_nets.add(net_p)
+        seen_nets.add(net_n)
+        parsed.append([name, net_p, net_n])
+    return parsed
+
+
+def parse_layer_keys_strict(keys_str: str):
+    if not keys_str or not keys_str.strip():
+        raise ValueError("--layer-keys cannot be empty.")
+    keys = [k.strip() for k in keys_str.split(",")]
+    if any(not k for k in keys):
+        raise ValueError(f"Invalid empty entry in --layer-keys='{keys_str}'.")
+    deduped = []
+    for k in keys:
+        if k not in deduped:
+            deduped.append(k)
+    return deduped
 
 
 def parse_easyeda_stackup_json(path: str):
@@ -453,152 +526,237 @@ def parse_easyeda_stackup_json(path: str):
     }
 
 
-def emit_easyeda_rule_js(w_mm: float, s_mm: float, tol_mm: float, pairs: list, allow_lower_min: bool = False):
+def emit_easyeda_rule_js(
+    w_mm: float,
+    s_mm: float,
+    tol_mm: float,
+    pairs: list,
+    layer_keys: list,
+    allow_lower_min: bool = False,
+):
     """
-    Generate EasyEDA Pro V4 Bridge JS that:
-    1. Validates required rule structures, target nets, and layer entries exist.
-    2. Creates or verifies existing differential pairs' P/N nets.
-    3. Checks fab minValue constraints (refuses silent weakening unless allow_lower_min=True).
-    4. Checks overwriteCurrentRuleConfiguration() and save() return booleans.
-    5. Re-reads rules and differential pairs to verify applied values before returning applied: true.
+    Generate EasyEDA Pro V4 Bridge JS with strict read-only pre-flight checks BEFORE
+    any mutation, scoped layer writes, exact (name, P, N) read-back verification,
+    strict save() === true validation, and explicit partialChanges reporting on mid-flight error.
     """
     lines = [
         "const pairs = " + json.dumps(pairs, ensure_ascii=False) + ";",
+        "const targetLayerKeys = " + json.dumps(layer_keys, ensure_ascii=False) + ";",
         f"const w = {w_mm:.4f}, s = {s_mm:.4f}, tol = {tol_mm:.4f};",
         f"const allowLowerMin = {'true' if allow_lower_min else 'false'};",
-        "const allNets = new Set();",
-        "try {",
-        "  for (const p of await eda.pcb_PrimitivePad.getAll()) { const n = p.getState_Net?.(); if (n) allNets.add(n); }",
-        "} catch {}",
-        "if (allNets.size > 0) {",
-        "  const missingNets = [];",
-        "  for (const [, np, nn] of pairs) {",
-        "    if (!allNets.has(np)) missingNets.push(np);",
-        "    if (!allNets.has(nn)) missingNets.push(nn);",
-        "  }",
-        "  if (missingNets.length) return { ok: false, applied: false, error: 'Missing target nets in PCB', missingNets };",
+        "if (!pairs.length) return { ok: false, applied: false, error: 'Refusing to apply: empty differential pair list' };",
+        "let pads;",
+        "try { pads = await eda.pcb_PrimitivePad.getAll(); } catch (e) {",
+        "  return { ok: false, applied: false, error: `Pre-check failed: cannot read PCB pads (${String(e)})` };",
         "}",
-        "const existingRaw = await eda.pcb_Drc.getAllDifferentialPairs();",
+        "const allNets = new Set();",
+        "for (const p of (pads || [])) { const n = p.getState_Net?.(); if (n) allNets.add(n); }",
+        "const missingNets = [];",
+        "for (const [, np, nn] of pairs) {",
+        "  if (!allNets.has(np)) missingNets.push(np);",
+        "  if (!allNets.has(nn)) missingNets.push(nn);",
+        "}",
+        "if (missingNets.length) return { ok: false, applied: false, error: 'Pre-check failed: missing target nets in PCB', missingNets };",
+        "let existingRaw;",
+        "try { existingRaw = await eda.pcb_Drc.getAllDifferentialPairs(); } catch (e) {",
+        "  return { ok: false, applied: false, error: `Pre-check failed: cannot read differential pairs (${String(e)})` };",
+        "}",
         "const existingList = Array.isArray(existingRaw) ? existingRaw : Object.values(existingRaw || {});",
         "const existingMap = new Map();",
         "for (const item of existingList) {",
-        "  const nm = item.name || item.differentialPairName;",
+        "  const nm = item?.name || item?.differentialPairName;",
         "  if (nm) existingMap.set(nm, item);",
         "}",
+        "const pairsToCreate = [];",
         "for (const [name, netP, netN] of pairs) {",
         "  const ex = existingMap.get(name);",
         "  if (ex) {",
-        "    const exP = ex.positiveNet || ex.positiveNetName;",
-        "    const exN = ex.negativeNet || ex.negativeNetName;",
-        "    if ((exP && exP !== netP) || (exN && exN !== netN)) {",
-        "      return { ok: false, applied: false, error: `Existing differential pair ${name} has mismatched nets (${exP}/${exN} vs ${netP}/${netN})` };",
+        "    const exP = ex.positiveNet ?? ex.positiveNetName;",
+        "    const exN = ex.negativeNet ?? ex.negativeNetName;",
+        "    if (exP !== netP || exN !== netN) {",
+        "      return { ok: false, applied: false, error: `Pre-check failed: existing pair ${name} has mismatched nets (${exP}/${exN} vs ${netP}/${netN})` };",
         "    }",
         "  } else {",
-        "    const created = await eda.pcb_Drc.createDifferentialPair(name, netP, netN);",
-        "    if (!created) return { ok: false, applied: false, error: `createDifferentialPair failed for ${name}` };",
+        "    pairsToCreate.push([name, netP, netN]);",
         "  }",
         "}",
         "const ruleWrap = await eda.pcb_Drc.getCurrentRuleConfiguration();",
         "const cfg = ruleWrap?.config;",
         "const dp = cfg?.Physics?.['Differential Pair']?.differentialPair?.form;",
         "if (!dp?.strokeWidthTables?.data || !dp?.diffPairSpacingTables?.data) {",
-        "  return { ok: false, applied: false, error: 'Differential Pair rule structure missing in current DRC configuration' };",
+        "  return { ok: false, applied: false, error: 'Pre-check failed: Differential Pair rule structure missing in current DRC configuration' };",
         "}",
-        "const wKeys = Object.keys(dp.strokeWidthTables.data);",
-        "const sKeys = Object.keys(dp.diffPairSpacingTables.data);",
-        "if (!wKeys.length || !sKeys.length) {",
-        "  return { ok: false, applied: false, error: 'No layer rule entries found in Differential Pair tables' };",
+        "const untouchedSnapshot = {};",
+        "for (const k of Object.keys(dp.strokeWidthTables.data)) {",
+        "  if (!targetLayerKeys.includes(k)) untouchedSnapshot[`w:${k}`] = dp.strokeWidthTables.data[k]?.defaultValue;",
         "}",
-        "for (const k of wKeys) {",
-        "  const row = dp.strokeWidthTables.data[k];",
-        "  if (!allowLowerMin && typeof row.minValue === 'number' && w < row.minValue - 1e-4) {",
-        "    return { ok: false, applied: false, error: `Solved width ${w}mm is below existing fab minValue ${row.minValue}mm on layer key ${k}` };",
+        "for (const k of Object.keys(dp.diffPairSpacingTables.data)) {",
+        "  if (!targetLayerKeys.includes(k)) untouchedSnapshot[`s:${k}`] = dp.diffPairSpacingTables.data[k]?.defaultValue;",
+        "}",
+        "for (const k of targetLayerKeys) {",
+        "  const wRow = dp.strokeWidthTables.data[k];",
+        "  const sRow = dp.diffPairSpacingTables.data[k];",
+        "  if (!wRow || !sRow) {",
+        "    return { ok: false, applied: false, error: `Pre-check failed: target layer key '${k}' missing in Differential Pair rule tables` };",
         "  }",
-        "  if (allowLowerMin && typeof row.minValue === 'number' && w < row.minValue) row.minValue = w;",
-        "  row.defaultValue = w;",
-        "}",
-        "for (const k of sKeys) {",
-        "  const row = dp.diffPairSpacingTables.data[k];",
-        "  if (!allowLowerMin && typeof row.minValue === 'number' && s < row.minValue - 1e-4) {",
-        "    return { ok: false, applied: false, error: `Solved spacing ${s}mm is below existing fab minValue ${row.minValue}mm on layer key ${k}` };",
+        "  if (!allowLowerMin && typeof wRow.minValue === 'number' && w < wRow.minValue - 1e-4) {",
+        "    return { ok: false, applied: false, error: `Pre-check failed: width ${w}mm < existing minValue ${wRow.minValue}mm on layer key ${k}` };",
         "  }",
-        "  if (allowLowerMin && typeof row.minValue === 'number' && s < row.minValue) row.minValue = s;",
-        "  row.defaultValue = s;",
+        "  if (typeof wRow.maxValue === 'number' && w > wRow.maxValue + 1e-4) {",
+        "    return { ok: false, applied: false, error: `Pre-check failed: width ${w}mm > existing maxValue ${wRow.maxValue}mm on layer key ${k}` };",
+        "  }",
+        "  if (!allowLowerMin && typeof sRow.minValue === 'number' && s < sRow.minValue - 1e-4) {",
+        "    return { ok: false, applied: false, error: `Pre-check failed: spacing ${s}mm < existing minValue ${sRow.minValue}mm on layer key ${k}` };",
+        "  }",
+        "  if (typeof sRow.maxValue === 'number' && s > sRow.maxValue + 1e-4) {",
+        "    return { ok: false, applied: false, error: `Pre-check failed: spacing ${s}mm > existing maxValue ${sRow.maxValue}mm on layer key ${k}` };",
+        "  }",
+        "}",
+        "const partialChanges = { createdPairs: [], rulesOverwritten: false, saved: false };",
+        "for (const [name, netP, netN] of pairsToCreate) {",
+        "  const created = await eda.pcb_Drc.createDifferentialPair(name, netP, netN);",
+        "  if (created !== true) {",
+        "    return { ok: false, applied: false, error: `createDifferentialPair failed for ${name}`, partialChanges };",
+        "  }",
+        "  partialChanges.createdPairs.push(name);",
+        "}",
+        "for (const k of targetLayerKeys) {",
+        "  const wRow = dp.strokeWidthTables.data[k];",
+        "  const sRow = dp.diffPairSpacingTables.data[k];",
+        "  if (allowLowerMin && typeof wRow.minValue === 'number' && w < wRow.minValue) wRow.minValue = w;",
+        "  if (allowLowerMin && typeof sRow.minValue === 'number' && s < sRow.minValue) sRow.minValue = s;",
+        "  wRow.defaultValue = w;",
+        "  sRow.defaultValue = s;",
         "}",
         "dp.differentailPairLenTolerMax = tol;",
         "const overwriteOk = await eda.pcb_Drc.overwriteCurrentRuleConfiguration(cfg);",
-        "if (!overwriteOk) {",
-        "  return { ok: false, applied: false, error: 'eda.pcb_Drc.overwriteCurrentRuleConfiguration() returned false' };",
+        "if (overwriteOk !== true) {",
+        "  return { ok: false, applied: false, error: 'overwriteCurrentRuleConfiguration() did not return true', partialChanges };",
         "}",
-        "const saveOk = await eda.pcb_Document.save();",
-        "if (saveOk === false) {",
-        "  return { ok: false, applied: false, error: 'eda.pcb_Document.save() failed' };",
-        "}",
+        "partialChanges.rulesOverwritten = true;",
         "const verifyWrap = await eda.pcb_Drc.getCurrentRuleConfiguration();",
         "const vDp = verifyWrap?.config?.Physics?.['Differential Pair']?.differentialPair?.form;",
         "const vPairsRaw = await eda.pcb_Drc.getAllDifferentialPairs();",
-        "const vPairs = Array.isArray(vPairsRaw) ? vPairsRaw : Object.values(vPairsRaw || {});",
-        "const vNames = new Set(vPairs.map(p => p.name || p.differentialPairName));",
-        "for (const [name] of pairs) {",
-        "  if (!vNames.has(name)) return { ok: false, applied: false, error: `Read-back verification failed: pair ${name} not found` };",
+        "const vPairsList = Array.isArray(vPairsRaw) ? vPairsRaw : Object.values(vPairsRaw || {});",
+        "const vPairsMap = new Map();",
+        "for (const item of vPairsList) {",
+        "  const nm = item?.name || item?.differentialPairName;",
+        "  if (nm) vPairsMap.set(nm, item);",
         "}",
-        "for (const k of wKeys) {",
-        "  const gotW = vDp?.strokeWidthTables?.data?.[k]?.defaultValue;",
-        "  if (typeof gotW !== 'number' || Math.abs(gotW - w) > 1e-3) {",
-        "    return { ok: false, applied: false, error: `Read-back width mismatch on layer key ${k}: expected ${w}, got ${gotW}` };",
+        "for (const [name, netP, netN] of pairs) {",
+        "  const got = vPairsMap.get(name);",
+        "  if (!got) return { ok: false, applied: false, error: `Read-back failed: pair ${name} missing`, partialChanges };",
+        "  const gotP = got.positiveNet ?? got.positiveNetName;",
+        "  const gotN = got.negativeNet ?? got.negativeNetName;",
+        "  if (gotP !== netP || gotN !== netN) {",
+        "    return { ok: false, applied: false, error: `Read-back failed: pair ${name} nets mismatch (${gotP}/${gotN} vs ${netP}/${netN})`, partialChanges };",
         "  }",
         "}",
-        "for (const k of sKeys) {",
+        "for (const k of targetLayerKeys) {",
+        "  const gotW = vDp?.strokeWidthTables?.data?.[k]?.defaultValue;",
         "  const gotS = vDp?.diffPairSpacingTables?.data?.[k]?.defaultValue;",
+        "  if (typeof gotW !== 'number' || Math.abs(gotW - w) > 1e-3) {",
+        "    return { ok: false, applied: false, error: `Read-back width mismatch on layer key ${k}: expected ${w}, got ${gotW}`, partialChanges };",
+        "  }",
         "  if (typeof gotS !== 'number' || Math.abs(gotS - s) > 1e-3) {",
-        "    return { ok: false, applied: false, error: `Read-back spacing mismatch on layer key ${k}: expected ${s}, got ${gotS}` };",
+        "    return { ok: false, applied: false, error: `Read-back spacing mismatch on layer key ${k}: expected ${s}, got ${gotS}`, partialChanges };",
+        "  }",
+        "}",
+        "for (const [snapKey, origVal] of Object.entries(untouchedSnapshot)) {",
+        "  const [kind, k] = snapKey.split(':');",
+        "  const curVal = kind === 'w' ? vDp?.strokeWidthTables?.data?.[k]?.defaultValue : vDp?.diffPairSpacingTables?.data?.[k]?.defaultValue;",
+        "  if (curVal !== origVal) {",
+        "    return { ok: false, applied: false, error: `Read-back failed: non-target layer key ${k} unexpectedly changed (${origVal} -> ${curVal})`, partialChanges };",
         "  }",
         "}",
         "const gotTol = vDp?.differentailPairLenTolerMax;",
         "if (typeof gotTol !== 'number' || Math.abs(gotTol - tol) > 1e-3) {",
-        "  return { ok: false, applied: false, error: `Read-back tolerance mismatch: expected ${tol}, got ${gotTol}` };",
+        "  return { ok: false, applied: false, error: `Read-back tolerance mismatch: expected ${tol}, got ${gotTol}`, partialChanges };",
         "}",
-        "return { ok: true, applied: true, verifiedWidthMm: w, verifiedSpacingMm: s, verifiedTolMm: tol, layerKeysUpdated: wKeys, pairsVerified: pairs.length };",
+        "const saveOk = await eda.pcb_Document.save();",
+        "if (saveOk !== true) {",
+        "  return { ok: false, applied: false, error: `eda.pcb_Document.save() did not return true (got ${String(saveOk)})`, partialChanges };",
+        "}",
+        "partialChanges.saved = true;",
+        "return { ok: true, applied: true, verifiedWidthMm: w, verifiedSpacingMm: s, verifiedTolMm: tol, layerKeysUpdated: targetLayerKeys, pairsVerified: pairs.length, partialChanges };",
     ]
     return "\n".join(lines)
+
+
+def strip_internal_fields(c: dict) -> dict:
+    return {k: v for k, v in c.items() if not k.startswith("_")}
 
 
 def main():
     p = argparse.ArgumentParser(description="JLCPCB / EasyEDA Pro V4 Impedance Estimator & Rule Generator")
     p.add_argument("--stackup", choices=sorted(JLCPCB_PRESETS.keys()), default="jlc-4l-3313", help="JLCPCB stackup preset")
     p.add_argument("--stackup-json", help="Path to JSON saved from eda.pcb_Layer.getCurrentPhysicalStackingConfiguration()")
-    p.add_argument("--h-mm", type=float, help="Override L1-L2 dielectric height (mm)")
-    p.add_argument("--er", type=float, help="Override dielectric constant Er")
-    p.add_argument("--t-oz", type=float, help="Override outer copper weight in oz (1oz=0.035mm)")
+    p.add_argument("--h-mm", type=float, help="Override L1-L2 dielectric height (mm, > 0)")
+    p.add_argument("--er", type=float, help="Override dielectric constant Er (> 1)")
+    p.add_argument("--t-oz", type=float, help="Override outer copper weight in oz (> 0, 1oz=0.035mm)")
     p.add_argument("--mode", choices=["microstrip", "cpwg"], help="Transmission line geometry")
     p.add_argument("--kind", choices=["diff", "single"], default="diff", help="Differential or single-ended")
-    p.add_argument("--target", type=float, default=100.0, help="Target impedance in Ohms (e.g. 100 MIPI, 90 USB, 50 SE)")
-    p.add_argument("--tol-pct", type=float, default=10.0, help="Allowed impedance tolerance %% to consider target solved (default 10%%)")
-    p.add_argument("--w-mil", type=float, help="If set, run forward estimation for this trace width (mil)")
+    p.add_argument("--target", type=float, default=100.0, help="Target impedance in Ohms (> 0)")
+    p.add_argument("--tol-pct", type=float, default=10.0, help="Allowed solver residual tolerance %% (>= 0, default 10%%)")
+    p.add_argument("--w-mil", type=float, help="If set, run forward estimation for this trace width (mil, > 0)")
     p.add_argument("--s-mil", type=float, help="Intra-pair spacing S (mil); if omitted in solver mode, sweeps standard spacings")
-    p.add_argument("--g-mil", type=float, help="Coplanar ground gap G (mil) for CPWG mode")
-    p.add_argument("--tol-mil", type=float, default=5.0, help="Max intra-pair length skew tolerance (mil) for EasyEDA rule")
+    p.add_argument("--g-mil", type=float, help="Coplanar ground gap G (mil, > 0) for CPWG mode")
+    p.add_argument("--tol-mil", type=float, default=5.0, help="Max intra-pair length skew tolerance (mil, >= 0) for EasyEDA rule")
     p.add_argument("--pairs", default="MIPI_CLK:MIPI_CLKP:MIPI_CLKN,MIPI_D0:MIPI_D0P:MIPI_D0N,MIPI_D1:MIPI_D1P:MIPI_D1N",
-                   help="Comma-separated Name:NetP:NetN entries for --emit-easyeda-js")
-    p.add_argument("--emit-easyeda-js", action="store_true", help="Emit EasyEDA Pro V4 Bridge JS snippet (only when status=solved and kind=diff)")
+                   help="Comma-separated Name:NetP:NetN entries (strictly validated when --emit-easyeda-js is set)")
+    p.add_argument("--layer-keys", default="1",
+                   help="Comma-separated EasyEDA DRC layer table keys to update (default '1' for Top outer layer)")
+    p.add_argument("--emit-easyeda-js", action="store_true",
+                   help="Emit EasyEDA Pro V4 Bridge JS snippet (only when status=solved, in_range=true, and kind=diff)")
     p.add_argument("--allow-lower-min", action="store_true", help="Allow emitted JS to lower existing DRC minValue fab limits")
     p.add_argument("--json", action="store_true", help="Output result as JSON")
     args = p.parse_args()
 
+    # Unified numeric input validation
+    if args.target <= 0:
+        fail_cli(f"--target must be > 0 (got {args.target})", args.json)
+    if args.tol_pct < 0:
+        fail_cli(f"--tol-pct must be >= 0 (got {args.tol_pct})", args.json)
+    if args.tol_mil < 0:
+        fail_cli(f"--tol-mil must be >= 0 (got {args.tol_mil})", args.json)
+    if args.h_mm is not None and args.h_mm <= 0:
+        fail_cli(f"--h-mm must be > 0 (got {args.h_mm})", args.json)
+    if args.er is not None and args.er <= 1.0:
+        fail_cli(f"--er must be > 1.0 (got {args.er})", args.json)
+    if args.t_oz is not None and args.t_oz <= 0:
+        fail_cli(f"--t-oz must be > 0 (got {args.t_oz})", args.json)
+    if args.w_mil is not None and args.w_mil <= 0:
+        fail_cli(f"--w-mil must be > 0 (got {args.w_mil})", args.json)
+    if args.g_mil is not None and args.g_mil <= 0:
+        fail_cli(f"--g-mil must be > 0 (got {args.g_mil})", args.json)
+    if args.s_mil is not None:
+        if args.kind == "diff" and args.s_mil <= 0:
+            fail_cli(f"--s-mil must be > 0 for differential mode (got {args.s_mil})", args.json)
+        if args.kind == "single" and args.s_mil < 0:
+            fail_cli(f"--s-mil must be >= 0 (got {args.s_mil})", args.json)
+
     if args.kind == "single" and args.emit_easyeda_js:
-        err_obj = {
-            "status": "rejected",
-            "error": "--emit-easyeda-js is only supported for differential pairs (--kind diff); single-ended rules must not write MIPI Differential Pair rules.",
-            "easyeda_js": None,
-        }
-        if args.json:
-            print(json.dumps(err_obj, indent=2, ensure_ascii=False))
-        else:
-            print(f"ERROR: {err_obj['error']}", file=sys.stderr)
-        sys.exit(2)
+        fail_cli(
+            "--emit-easyeda-js is only supported for differential pairs (--kind diff); single-ended rules must not write MIPI Differential Pair rules.",
+            args.json,
+            extra={"status": "rejected"},
+        )
+
+    parsed_pairs = []
+    layer_keys = []
+    if args.emit_easyeda_js:
+        try:
+            parsed_pairs = parse_pairs_strict(args.pairs)
+            layer_keys = parse_layer_keys_strict(args.layer_keys)
+        except ValueError as e:
+            fail_cli(str(e), args.json, extra={"status": "invalid_input"})
 
     base_source = "stackup_json" if args.stackup_json else f"preset:{args.stackup}"
-    spec = parse_easyeda_stackup_json(args.stackup_json) if args.stackup_json else dict(JLCPCB_PRESETS[args.stackup])
+    try:
+        spec = parse_easyeda_stackup_json(args.stackup_json) if args.stackup_json else dict(JLCPCB_PRESETS[args.stackup])
+    except Exception as e:
+        fail_cli(f"Failed to load stackup: {e}", args.json)
+
     param_sources = {
         "h_mm": base_source,
         "er": base_source,
@@ -635,12 +793,19 @@ def main():
     }
 
     if args.w_mil is not None:
-        s_mil = args.s_mil if args.s_mil is not None else 6.0
+        s_mil = args.s_mil if args.s_mil is not None else (6.0 if args.kind == "diff" else 0.0)
         res = eval_impedance(mode, args.kind, args.w_mil, s_mil, g_mil, spec["h_mm"], spec["t_mm"], spec["er"])
-        residual_pct = (res["primary"] - args.target) / args.target * 100.0
+        raw_residual_pct = (res["primary"] - args.target) / args.target * 100.0
         validity = check_model_validity(mode, args.kind, args.w_mil, s_mil, g_mil, spec["h_mm"], spec["er"])
+        within_tol = abs(raw_residual_pct) <= args.tol_pct
+        if within_tol and validity["in_range"]:
+            fwd_status = "solved"
+        elif within_tol and not validity["in_range"]:
+            fwd_status = "out_of_model_range"
+        else:
+            fwd_status = "out_of_tolerance"
         out = {
-            "status": "solved" if abs(residual_pct) <= args.tol_pct else "out_of_tolerance",
+            "status": fwd_status,
             "stackup": spec["desc"],
             "effective_params": effective_params,
             "param_sources": param_sources,
@@ -651,18 +816,33 @@ def main():
             "s_mil": s_mil,
             "g_mil": g_mil,
             "z_ohm": round(res["primary"], 2),
-            "solver_residual_pct": round(residual_pct, 2),
+            "solver_residual_pct": round(raw_residual_pct, 2),
             "details": {k: round(v, 2) for k, v in res.items() if k != "primary"},
+            "easyeda_js": None,
         }
+        if args.emit_easyeda_js and fwd_status == "solved":
+            out["easyeda_js"] = emit_easyeda_rule_js(
+                round(args.w_mil * MIL_TO_MM, 4),
+                round(s_mil * MIL_TO_MM, 4),
+                args.tol_mil * MIL_TO_MM,
+                parsed_pairs,
+                layer_keys,
+                allow_lower_min=args.allow_lower_min,
+            )
         if args.json:
             print(json.dumps(out, indent=2, ensure_ascii=False))
         else:
-            print(f"[{spec['desc']}] mode={mode} ({args.kind})")
+            print(f"[{spec['desc']}] mode={mode} ({args.kind}) | status={fwd_status}")
             print(f"  Effective: h={spec['h_mm']}mm, Er={spec['er']}, t={spec['t_mm']}mm | Ref: {spec['reference_layer']}")
             print(f"  W={args.w_mil:.2f} mil ({args.w_mil*MIL_TO_MM:.4f} mm), S={s_mil:.2f} mil, G={g_mil:.2f} mil")
-            print(f"  Estimated Z = {out['z_ohm']:.2f} Ohm (target {args.target:.1f} Ohm, solver residual {residual_pct:+.2f}%)")
+            print(f"  Estimated Z = {out['z_ohm']:.2f} Ohm (target {args.target:.1f} Ohm, solver residual {raw_residual_pct:+.2f}%)")
             if validity["warnings"]:
                 print(f"  Model warnings: {'; '.join(validity['warnings'])}")
+            if out["easyeda_js"]:
+                print("\n--- EasyEDA Pro V4 Bridge JS ---")
+                print(out["easyeda_js"])
+        if args.emit_easyeda_js and fwd_status != "solved":
+            sys.exit(2)
         return
 
     spacings = [args.s_mil] if args.s_mil is not None else ([5.0, 6.0, 7.0, 8.0] if spec["layers"] >= 4 else [5.0, 6.0, 8.0, 10.0])
@@ -675,16 +855,25 @@ def main():
             continue
         candidates.append(solve_width_for_target(args.target, mode, args.kind, s, g_mil, spec["h_mm"], spec["t_mm"], spec["er"], spec["min_w_mil"]))
 
+    if not candidates:
+        fail_cli(f"No candidate spacing satisfies fab minimum min_s={spec['min_s_mil']} mil.", args.json)
+
+    # Candidate selection priority:
+    # 1. Satisfies BOTH model validity (in_range) AND target tolerance (unrounded)
+    # 2. Satisfies target tolerance (even if out of model range, kept for analysis only)
+    # 3. Closest residual + practical routing width (4~12 mil)
     def score(c):
-        within_tol = abs(c["solver_residual_pct"]) <= args.tol_pct
-        pen = 0.0 if within_tol else 100.0
+        raw_abs = abs(c["_raw_residual_pct"])
+        within_tol = raw_abs <= args.tol_pct
+        in_range = c["model_validity"]["in_range"]
+        tier = 0 if (within_tol and in_range) else (1 if within_tol else (2 if in_range else 3))
         w_pen = 0.0 if 4.0 <= c["w_mil"] <= 12.0 else abs(c["w_mil"] - 8.0) * 0.5
-        return abs(c["solver_residual_pct"]) + pen + w_pen
+        return (tier, raw_abs + w_pen)
 
     best = min(candidates, key=score)
-    status, reason, adjustments = classify_solution(best, args.tol_pct, mode, spec)
-    parsed_pairs = [tuple(item.split(":")) for item in args.pairs.split(",") if item.count(":") == 2]
+    status, reason, adjustments = classify_solution(best, args.target, args.tol_pct, mode, spec)
 
+    can_emit = args.emit_easyeda_js and status == "solved" and best["model_validity"]["in_range"]
     out = {
         "status": status,
         "stackup": spec["desc"],
@@ -692,15 +881,20 @@ def main():
         "param_sources": param_sources,
         "target_ohm": args.target,
         "tol_pct": args.tol_pct,
-        "recommended": best,
-        "candidates": candidates,
+        "recommended": strip_internal_fields(best),
+        "candidates": [strip_internal_fields(c) for c in candidates],
         "reason": reason,
         "suggested_adjustments": adjustments,
         "easyeda_js": None,
     }
-    if args.emit_easyeda_js and status == "solved":
+    if can_emit:
         out["easyeda_js"] = emit_easyeda_rule_js(
-            best["w_mm"], best["s_mm"], args.tol_mil * MIL_TO_MM, parsed_pairs, allow_lower_min=args.allow_lower_min
+            best["w_mm"],
+            best["s_mm"],
+            args.tol_mil * MIL_TO_MM,
+            parsed_pairs,
+            layer_keys,
+            allow_lower_min=args.allow_lower_min,
         )
 
     if args.json:
@@ -710,11 +904,18 @@ def main():
         print(f"  Effective: h={spec['h_mm']}mm, Er={spec['er']}, t={spec['t_mm']}mm | Ref: {spec['reference_layer']}")
         for c in candidates:
             mark = " <-- RECOMMENDED" if c is best else ""
-            clamp_note = f" [CLAMPED:{c['clamped']}]" if c["clamped"] else ""
+            flags = []
+            if c["clamped"]:
+                flags.append(f"CLAMPED:{c['clamped']}")
+            if not c["model_validity"]["in_range"]:
+                flags.append("OUT_OF_MODEL_RANGE")
+            flag_str = f" [{' | '.join(flags)}]" if flags else ""
             print(
                 f"  W={c['w_mil']:5.1f} mil ({c['w_mm']:.4f} mm) | S={c['s_mil']:4.1f} mil ({c['s_mm']:.4f} mm) "
-                f"| G={c['g_mil']:4.1f} mil => Z={c['z_ohm']:6.2f} Ohm (residual {c['solver_residual_pct']:+.2f}%){clamp_note}{mark}"
+                f"| G={c['g_mil']:4.1f} mil => Z={c['z_ohm']:6.2f} Ohm (residual {c['solver_residual_pct']:+.2f}%){flag_str}{mark}"
             )
+        if best["model_validity"]["warnings"]:
+            print(f"  Model warnings (recommended): {'; '.join(best['model_validity']['warnings'])}")
         if reason:
             print(f"  [!] {reason}")
             for adj in adjustments:
@@ -723,7 +924,7 @@ def main():
             print("\n--- EasyEDA Pro V4 Bridge JS ---")
             print(out["easyeda_js"])
 
-    if args.emit_easyeda_js and status != "solved":
+    if args.emit_easyeda_js and not can_emit:
         sys.exit(2)
 
 
